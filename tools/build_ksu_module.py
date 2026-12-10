@@ -10,6 +10,7 @@ STAGE = os.path.join(BUILD_DIR, "haotian_display_oc_pkg")
 VERSION = "v1.0"
 VERSION_CODE = "100"
 AUTHOR = "GitHub:MoChara"
+UPDATE_JSON = "https://raw.githubusercontent.com/INDEX1080/haotian_display/main/update.json"
 ZIP_OUT = os.path.join(DIST_DIR, f"haotian_display_oc_{VERSION}.zip")
 
 os.makedirs(DIST_DIR, exist_ok=True)
@@ -103,6 +104,7 @@ version={VERSION}
 versionCode={VERSION_CODE}
 author={AUTHOR}
 description={BASE_DESC}[待重启生效]
+updateJson={UPDATE_JSON}
 """
 open(os.path.join(STAGE, "module.prop"), "w", encoding="utf-8").write(module_prop)
 
