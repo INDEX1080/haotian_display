@@ -47,8 +47,10 @@
    - 原生 ARM64 C 二进制（无外部依赖，耗时 `<20ms`），自动从运行内核及 `system_dlkm` / `vendor_dlkm`（`msm_drm.ko` 等）提取并动态修补 `vermagic`、全部 9 个 `__versions` CRC、`struct module` 布局与全部 5 组 KCFI 校验值（`init_module` / `cleanup_module` / `dsi_phy_hw_*_enable` / `dsi_phy_hw_*_toggle_resync_fifo` / `dsi_display_mgr_phy_configure`）。
    - 内核模块全程启用 `-mgeneral-regs-only`（零浮点/NEON 指令），遇到不兼容驱动时安全跳过加载。
 
-2. **PLL 关断窗口 SM8750 DSI PHY v7.2 实时硬件重校准（根治跨 `1.5GHz` 切换花屏）**
-   - 精准挂钩 `clk_mngr->phy_configure`（`+0x170`），仅在实时 DMS 切频且 **3nm PLL 已关断（`PHY+0x3c bit0 == 0`）** 的官方合法窗口内（耗时 `~0.55ms`、开机阶段零触发）执行完整 `dsi_phy_idle_ctrl(0 -> 1)`（`dsi_phy_hw_v7_2_enable`），触发 `0x138/0x13c/0x1c0..0x1f4` 硬件重校准（`HB: c8/0a/75/06` ↔ `LB: 88/00/55/03`），无需等待 2.5~5 秒 Idle PC 即可瞬时无花屏切换。
+2. **ULPS 隔离保护的 SM8750 DSI PHY v7.2 跨 `1.5G` 实时硬件重校准（根治跨 `1.5GHz` 切换与息屏/亮屏动画期花屏）**
+   - 精准挂钩 `clk_mngr->phy_configure`（`+0x170`），在 **3nm PLL 关断窗口（`PHY+0x3c bit0 == 0`）** 内按频段分流：
+     - **同频段切换（`120↔132Hz`、`144↔165Hz`）**：绝不开关 PHY（不碰 `0x1ac`），仅在 PLL 关断下提交 `TIMING_CTRL_0..13`，零 ULPS 扰动；
+     - **跨 `1.5G` 频段切换（`132↔144Hz` 等）**：严格遵循高通原生 SM8750 Idle PC 保护顺序（`dsi_phy_idle_ctrl(0) → dsi_ctrl_phy_reset_config(0) → dsi_phy_idle_ctrl(1) → ULPS 重入 → dsi_ctrl_phy_reset_config(1)`），触发 `0x138/0x13c/0x1c0..0x1f4` 硬件重校准并防止 `lane_settings` 在 ULPS 期间误驱动 `lane0` 干扰面板，消除首次切档与动画/背光渐变期花屏。
 
 3. **DRM 元数据 1:1 同步重建**
    - 加载/卸载 KO 时同步刷新 `sde_connector_fill_modes` 与小米 `mi_mode_info` DRM blob 属性，避免 SurfaceFlinger `ddic_mode` 分组错位。
@@ -126,7 +128,7 @@ haotian_display/
 ├── README.md                          # 项目说明
 ├── build.sh                           # 一键编译 KO + 守护进程 + 多内核适配工具并打包 KSU 模块
 ├── kernel/
-│   ├── haotian_disp_oc.c              # 内核模块源码（1:1 全档满血时钟 + PLL 关断窗口 PHY v7.2 重校准）
+│   ├── haotian_disp_oc.c              # 内核模块源码（1:1 全档满血时钟 + ULPS 隔离保护跨 1.5G PHY 重校准）
 │   └── haotian_disp_oc_meta.S         # 模块元数据（可原地修补 vermagic / __this_module / KCFI 跳板）
 ├── daemon/
 │   └── haotian_ltpo_tierd.c           # 零轮询内核事件驱动分档 LTPO + 触控采样率联动守护进程

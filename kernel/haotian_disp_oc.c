@@ -27,6 +27,7 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 #define OFF_DISP_PANEL        0x108UL
 #define OFF_DISP_MODES        0x318UL
 #define OFF_DISP_DYN_CLK_PEND 0x340UL
+#define OFF_DISP_ULPS_EN      0x4aaUL
 #define OFF_DISP_CLAMP_EN     0x4abUL
 #define OFF_DISP_PHY_IDLE_OFF 0x4acUL
 #define OFF_DISP_CLK_HANDLE   0x510UL
@@ -42,12 +43,16 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 #define OFF_PHY_OPS_CALC     0xc0UL
 #define OFF_PHY_OPS_RESYNC   0xe0UL
 #define OFF_PHY_OPS_COMMIT   0xf8UL
+#define OFF_PHY_OPS_ULPS_REQ 0x110UL
 #define OFF_PHY_CFG          0x190UL
 #define OFF_PHY_CFG_CLK      0x138UL
 #define OFF_PHY_CFG_RES158   0x158UL
 #define OFF_PHY_CFG_RES160   0x160UL
 #define OFF_PHY_CFG_TIMING   0x220UL
 #define OFF_PHY_TIMING_VALID 0x268UL
+
+#define OFF_HOST_DATA_LANES  0x08UL
+#define OFF_HOST_PHY_TYPE    0x38UL
 
 #define OC_132_CLK           1414600000ULL
 #define OC_144_CLK           1544000000ULL
@@ -116,6 +121,8 @@ typedef void (*dsi_phy_resync_fn_t)(void *hw);
 typedef void (*dsi_phy_commit_fn_t)(void *hw, void *timing);
 typedef int (*dsi_mgr_phy_cfg_fn_t)(void *display, int commit);
 typedef int (*dsi_phy_idle_ctrl_fn_t)(void *phy, int enable);
+typedef int (*dsi_ctrl_phy_reset_fn_t)(void *ctrl, int enable);
+typedef void (*dsi_phy_ulps_req_fn_t)(void *hw, void *cfg, uint32_t lanes);
 typedef int (*sde_connector_fill_modes_t)(void *conn, uint32_t max_w, uint32_t max_h);
 typedef int (*sde_connector_get_mode_info_t)(void *conn, void *drm_mode, void *sub_mode, void *mode_info);
 typedef void (*sde_kms_info_reset_t)(void *info);
@@ -136,19 +143,19 @@ struct oc_target {
     uint32_t dt_mdp_tt_us;
 };
 
-/* True 1:1 per-tier clocks + PLL-off SM8750 PHY v7.2 hardware re-init on live DMS (v1.7.0):
+/* True 1:1 per-tier clocks + ULPS-safe SM8750 PHY v7.2 re-init on cross-1.5G live DMS (v1.7.1):
  * - All 8 native modes (60/90/120Hz + LTPO auto/idle/test) remain 100% stock 1286.0M (LB<=1.5G):
  *   exact 60.0Hz (60->1Hz AOD LTPO), 90.0Hz, and 120.0Hz (120->30Hz reading LTPO) with zero slip.
  * - 132Hz @ 1414.6M (LB<=1.5G), 144Hz @ 1544.0M (HB>1.5G), 165Hz @ 1768.25M (HB>1.5G), each with
  *   mdp_tt=dsi_tt (< 1/fps) and exact Qualcomm-computed TIMING_CTRL_0..13.
- * - Live DMS (dsi_display_link_clk_force_update_ctrl) normally turns the 3nm PLL off/on without
- *   cycling the DSI PHY v7.2 analog front-end, leaving 1.5Gbps calibration (0x138/0x13c/0x1c0..0x1f4)
- *   stuck in the old band until Idle PC (~2.5-5s of snow stripes on HB<->LB switches).
- * - Hooking clk_mngr->phy_configure (+0x170) intercepts the EXACT legal Qualcomm window inside
- *   dsi_clk_update_link_clk_state: HS clocks are stopped, 3nm PLL is OFF (PHY+0x3c bit0 == 0),
- *   esc_clk is ON, and dsi_pll_3nm_configure has not run yet. Cycling dsi_phy_idle_ctrl(phy0, 0->1)
- *   here (~0.55ms) executes Qualcomm's full dsi_phy_hw_v7_2_enable() (0x1ac, 0x10c/ec/f4/f8,
- *   TIMING_CTRL, lane_settings, and hardware rescode/DLL calibration) cleanly BEFORE the 3nm PLL locks! */
+ * - Hooking clk_mngr->phy_configure (+0x170) intercepts the PLL-OFF window inside
+ *   dsi_clk_update_link_clk_state (HS stopped, 3nm PLL OFF, esc_clk ON, ULPS active):
+ *   1. Same-band switches (LB<->LB: 120<->132; HB<->HB: 144<->165): NEVER power-cycle PHY (0x1ac);
+ *      only commit TIMING_CTRL_0..13 while PLL=OFF (zero ULPS/lane disturbance).
+ *   2. Cross-1.5G switches (LB<->HB: 132<->144): execute Qualcomm's exact SM8750 Idle-PC sequence
+ *      (dsi_phy_idle_ctrl(0) -> dsi_ctrl_phy_reset_config(0) -> dsi_phy_idle_ctrl(1) ->
+ *       re-assert PHY ULPS before unmask -> dsi_ctrl_phy_reset_config(1)) so 0x10c/ec/f4/f8 +
+ *      0x138/13c/1c0..1f4 recalibrate cleanly without knocking lane0 out of ULPS! */
 static const struct oc_target oc_targets[3] = {
     { 40U, 132U, OC_132_CLK, 0U },
     { 30U, 144U, OC_144_CLK, 0U },
@@ -159,6 +166,7 @@ static const struct oc_target oc_targets[3] = {
 static kallsyms_lookup_name_t g_kln;
 static unsigned char *g_display;
 static unsigned char *g_panel;
+static unsigned char *g_ctrl0;
 static unsigned char *g_phy0;
 static unsigned char *g_clk_mngr;
 static dsi_phy_enable_fn_t g_orig_phy_enable;
@@ -166,6 +174,8 @@ static dsi_phy_resync_fn_t g_orig_phy_resync;
 static dsi_phy_commit_fn_t g_commit_phy_timing;
 static dsi_mgr_phy_cfg_fn_t g_orig_mgr_phy_cfg;
 static dsi_phy_idle_ctrl_fn_t g_phy_idle_ctrl;
+static dsi_ctrl_phy_reset_fn_t g_ctrl_phy_reset;
+static dsi_phy_ulps_req_fn_t g_phy_ulps_req;
 static volatile uint32_t g_dms_reinit_done;
 static int g_phy_is_v72;
 static unsigned char *g_old_modes;
@@ -201,16 +211,25 @@ void haotian_phy_enable_hook(void *hw, void *cfg) {
 }
 
 /* Intercepts clk_mngr->phy_configure (dsi_display_mgr_phy_configure) right before dsi_pll_3nm_configure.
- * During live DMS clock changes (dyn_bit_clk_pending != 0), HS clocks are already stopped and the 3nm PLL
- * is already OFF (PHY+0x3c bit0 == 0), while esc_clk is ON — identical to Qualcomm's Idle PC wakeup window.
- * Cycling dsi_phy_idle_ctrl(phy0, 0 -> 1) here runs full dsi_phy_hw_v7_2_enable() with the new bit_clk and
- * TIMING_CTRL BEFORE the 3nm PLL locks, re-calibrating 0x10c/ec/f4/f8 + 0x138/13c/1c0..1f4 in ~0.55ms! */
+ * During live DMS clock changes (dyn_bit_clk_pending != 0), HS clocks are already stopped, the 3nm PLL
+ * is already OFF (PHY+0x3c bit0 == 0), esc_clk is ON, and ULPS may already be active (dsi_pre_clkoff_cb).
+ * - Same-band switches (LB<->LB: 120<->132; HB<->HB: 144<->165): calibration regs (0x138/13c/1c0..1f4)
+ *   and band regs (0x10c/ec/f4/f8) are identical -> NEVER power-cycle PHY (0x1ac); only update bit_clk
+ *   and commit TIMING_CTRL_0..13 cleanly while PLL=OFF.
+ * - Cross-1.5G switches (LB<->HB: 132<->144): run Qualcomm's exact SM8750 ULPS-safe Idle-PC sequence:
+ *   dsi_phy_idle_ctrl(0) -> dsi_ctrl_phy_reset_config(0) -> dsi_phy_idle_ctrl(1) ->
+ *   re-assert PHY ULPS (if display->ulps_enabled) -> dsi_ctrl_phy_reset_config(1),
+ *   so 0x10c/ec/f4/f8 + 0x138/13c/1c0..1f4 recalibrate cleanly without disturbing lane0/ULPS! */
 int haotian_phy_configure_hook(void *disp, int commit) {
     unsigned char *display = g_display;
     unsigned char *panel = g_panel;
+    unsigned char *ctrl0 = g_ctrl0;
     unsigned char *phy0 = g_phy0;
     dsi_mgr_phy_cfg_fn_t orig_cfg = g_orig_mgr_phy_cfg;
     dsi_phy_idle_ctrl_fn_t fn_idle = g_phy_idle_ctrl;
+    dsi_ctrl_phy_reset_fn_t fn_phy_rst = g_ctrl_phy_reset;
+    dsi_phy_ulps_req_fn_t fn_ulps_req = g_phy_ulps_req;
+    dsi_phy_commit_fn_t fn_commit = g_commit_phy_timing;
 
     if (display && panel && phy0 && fn_idle && disp == (void *)display &&
         commit != 0 &&
@@ -227,25 +246,65 @@ int haotian_phy_configure_hook(void *disp, int commit) {
                 (pll_ctrl & 1U) == 0U) {
                 unsigned char *cfg = phy0 + OFF_PHY_CFG;
                 uint64_t old_clk = *(uint64_t *)(cfg + OFF_PHY_CFG_CLK);
-                int rc_off = fn_idle((void *)phy0, 0);
-                *(uint64_t *)(cfg + OFF_PHY_CFG_CLK) = live_clk;
-                int rc_on = fn_idle((void *)phy0, 1);
-                if (rc_off == 0 && rc_on == 0) {
-                    g_dms_reinit_done = 1U;
-                    __sync_synchronize();
+                int old_valid = (old_clk >= 500000000ULL && old_clk <= 3000000000ULL);
+                int old_hb = old_valid ? ((old_clk > 1500000000ULL) ? 1 : 0) : -1;
+                int new_hb = (live_clk > 1500000000ULL) ? 1 : 0;
+
+                if (old_valid && old_hb == new_hb) {
+                    /* Same 1.5Gbps band: avoid PHY 0x1ac power-cycle; commit TIMING_CTRL with PLL=OFF */
+                    *(uint64_t *)(cfg + OFF_PHY_CFG_CLK) = live_clk;
+                    if (fn_commit && *(volatile uint8_t *)(phy0 + OFF_PHY_TIMING_VALID) != 0U) {
+                        void *phy_lock = (void *)(phy0 + OFF_PHY_LOCK);
+                        mutex_lock(phy_lock);
+                        fn_commit((void *)(phy0 + OFF_PHY_HW), (void *)(phy0 + OFF_PHY_CFG_TIMING));
+                        mutex_unlock(phy_lock);
+                        g_dms_reinit_done = 1U;
+                        __sync_synchronize();
+                    }
+                    _printk("\x01" "6[haotian_disp_oc] live DMS same-band timing commit (PLL=OFF): %llu->%llu (%s, no PHY reset)\n",
+                            (unsigned long long)old_clk,
+                            (unsigned long long)live_clk,
+                            new_hb ? "HB>1.5G" : "LB<=1.5G");
+                } else {
+                    /* Crossing 1.5Gbps boundary: Qualcomm-identical ULPS-safe PHY re-init while PLL=OFF */
+                    uint8_t ulps_en = *(volatile uint8_t *)(display + OFF_DISP_ULPS_EN);
+                    int rc_off = fn_idle((void *)phy0, 0);
+                    int rc_rst0 = (ctrl0 && fn_phy_rst) ? fn_phy_rst((void *)ctrl0, 0) : 0;
+                    *(uint64_t *)(cfg + OFF_PHY_CFG_CLK) = live_clk;
+                    int rc_on = fn_idle((void *)phy0, 1);
+                    int did_ulps = 0;
+                    if (rc_on == 0 && ulps_en != 0U && fn_ulps_req) {
+                        uint32_t lanes = *(uint32_t *)(panel + OFF_PANEL_HOST_CFG + OFF_HOST_DATA_LANES);
+                        uint32_t phy_type = *(uint32_t *)(panel + OFF_PANEL_HOST_CFG + OFF_HOST_PHY_TYPE);
+                        if (phy_type != 1U)
+                            lanes |= 0x10U;
+                        if ((lanes & 0x1fU) == 0U)
+                            lanes = 0x1fU;
+                        void *phy_lock = (void *)(phy0 + OFF_PHY_LOCK);
+                        mutex_lock(phy_lock);
+                        fn_ulps_req((void *)(phy0 + OFF_PHY_HW), (void *)cfg, lanes);
+                        mutex_unlock(phy_lock);
+                        did_ulps = 1;
+                    }
+                    int rc_rst1 = (ctrl0 && fn_phy_rst) ? fn_phy_rst((void *)ctrl0, 1) : 0;
+                    if (rc_off == 0 && rc_on == 0) {
+                        g_dms_reinit_done = 1U;
+                        __sync_synchronize();
+                    }
+                    uint32_t rf4  = *(volatile uint32_t *)(mmio_base + 0xf4UL);
+                    uint32_t rf8  = *(volatile uint32_t *)(mmio_base + 0xf8UL);
+                    uint32_t r10c = *(volatile uint32_t *)(mmio_base + 0x10cUL);
+                    uint32_t r138 = *(volatile uint32_t *)(mmio_base + 0x138UL);
+                    uint32_t r13c = *(volatile uint32_t *)(mmio_base + 0x13cUL);
+                    uint32_t r1c0 = *(volatile uint32_t *)(mmio_base + 0x1c0UL);
+                    uint32_t r1c4 = *(volatile uint32_t *)(mmio_base + 0x1c4UL);
+                    _printk("\x01" "6[haotian_disp_oc] live DMS PHY re-init (PLL=OFF, ULPS-safe): %llu->%llu (%s) rc=(%d,%d) rst=(%d,%d) ulps=%u/%d f4=%02x f8=%02x 10c=%02x cal=(%02x,%02x,%02x,%02x)\n",
+                            (unsigned long long)old_clk,
+                            (unsigned long long)live_clk,
+                            new_hb ? "HB>1.5G" : "LB<=1.5G",
+                            rc_off, rc_on, rc_rst0, rc_rst1, (unsigned int)ulps_en, did_ulps,
+                            rf4, rf8, r10c, r138, r13c, r1c0, r1c4);
                 }
-                uint32_t rf4  = *(volatile uint32_t *)(mmio_base + 0xf4UL);
-                uint32_t rf8  = *(volatile uint32_t *)(mmio_base + 0xf8UL);
-                uint32_t r10c = *(volatile uint32_t *)(mmio_base + 0x10cUL);
-                uint32_t r138 = *(volatile uint32_t *)(mmio_base + 0x138UL);
-                uint32_t r13c = *(volatile uint32_t *)(mmio_base + 0x13cUL);
-                uint32_t r1c0 = *(volatile uint32_t *)(mmio_base + 0x1c0UL);
-                uint32_t r1c4 = *(volatile uint32_t *)(mmio_base + 0x1c4UL);
-                _printk("\x01" "6[haotian_disp_oc] live DMS PHY re-init (PLL=OFF): %llu->%llu (%s) rc=(%d,%d) f4=%02x f8=%02x 10c=%02x cal=(%02x,%02x,%02x,%02x)\n",
-                        (unsigned long long)old_clk,
-                        (unsigned long long)live_clk,
-                        (live_clk > 1500000000ULL) ? "HB>1.5G" : "LB<=1.5G",
-                        rc_off, rc_on, rf4, rf8, r10c, r138, r13c, r1c0, r1c4);
             }
         }
     }
@@ -686,17 +745,18 @@ int haotian_oc_init(void) {
 
     g_display = display;
     g_panel = panel;
+    g_ctrl0 = ctrl0;
     g_old_modes = old_modes;
     g_new_modes = new_modes;
     g_old_count = old_count;
     g_patched = 1;
 
-    /* Hook ONLY phy0->hw.ops.enable and phy0->hw.ops.toggle_resync_fifo (100% proven boot-safe:
-     * zero PHY reset 0x1ac, zero phy_idle_off, zero dsi_ctrl touch). */
+    /* Hook phy0->hw.ops.enable and phy0->hw.ops.toggle_resync_fifo, and validate ulps_request */
     if (phy0) {
         void *orig_en = *(void **)(phy0 + OFF_PHY_OPS_ENABLE);
         void *orig_resync = *(void **)(phy0 + OFF_PHY_OPS_RESYNC);
         void *orig_commit = *(void **)(phy0 + OFF_PHY_OPS_COMMIT);
+        void *orig_ulps_req = *(void **)(phy0 + OFF_PHY_OPS_ULPS_REQ);
 
         unsigned long en_v72 = kln("dsi_phy_hw_v7_2_enable");
         unsigned long en_v50 = kln("dsi_phy_hw_v5_0_enable");
@@ -721,11 +781,22 @@ int haotian_oc_init(void) {
                       (cm_v40 && (unsigned long)orig_commit == cm_v40)));
         int is_v72 = (rs_v72 && (unsigned long)orig_resync == rs_v72) ? 1 : 0;
 
+        unsigned long ur_v72 = kln("dsi_phy_hw_v7_2_ulps_request");
+        unsigned long ur_v50 = kln("dsi_phy_hw_v5_0_ulps_request");
+        unsigned long ur_v40 = kln("dsi_phy_hw_v4_0_ulps_request");
+        int ur_ok = (orig_ulps_req &&
+                     ((ur_v72 && (unsigned long)orig_ulps_req == ur_v72) ||
+                      (ur_v50 && (unsigned long)orig_ulps_req == ur_v50) ||
+                      (ur_v40 && (unsigned long)orig_ulps_req == ur_v40)));
+
         if (en_ok || rs_ok) {
             void *phy_lock = (void *)(phy0 + OFF_PHY_LOCK);
             mutex_lock(phy_lock);
             g_phy0 = phy0;
             g_phy_is_v72 = is_v72;
+            if (ur_ok) {
+                g_phy_ulps_req = (dsi_phy_ulps_req_fn_t)orig_ulps_req;
+            }
             if (en_ok) {
                 g_orig_phy_enable = (dsi_phy_enable_fn_t)orig_en;
                 __sync_synchronize();
@@ -740,8 +811,9 @@ int haotian_oc_init(void) {
             __sync_synchronize();
             mutex_unlock(phy_lock);
 
-            _printk("\x01" "6[haotian_disp_oc] hooks active: phy_enable=%s resync(fallback+1.5G_band=%s)=%s\n",
-                    en_ok ? "on" : "skip", is_v72 ? "v7.2" : "off", rs_ok ? "on" : "skip");
+            _printk("\x01" "6[haotian_disp_oc] hooks active: phy_enable=%s resync(fallback+1.5G_band=%s)=%s ulps_req=%s\n",
+                    en_ok ? "on" : "skip", is_v72 ? "v7.2" : "off", rs_ok ? "on" : "skip",
+                    ur_ok ? "on" : "skip");
         } else {
             _printk("\x01" "4[haotian_disp_oc] PHY hooks skipped (en=%px resync=%px commit=%px)\n",
                     orig_en, orig_resync, orig_commit);
@@ -752,9 +824,11 @@ int haotian_oc_init(void) {
     mutex_unlock(disp_lock);
 
     /* Hook clk_mngr->phy_configure (+0x170) outside disp_lock under clk_mutex so live DMS
-     * re-initializes the SM8750 DSI PHY v7.2 while PLL is OFF (PHY+0x3c bit0 == 0) right before
-     * dsi_pll_3nm_configure runs. Zero boot impact (dyn_bit_clk_pending == 0 at boot). */
+     * re-initializes the SM8750 DSI PHY v7.2 ONLY on cross-1.5G transitions while PLL is OFF
+     * (PHY+0x3c bit0 == 0), wrapped in Qualcomm's ULPS-safe phy_reset_config(0/1) + ulps_request
+     * sequence; same-band transitions commit TIMING_CTRL with zero PHY reset. Zero boot impact. */
     int phy_cfg_hooked = 0;
+    unsigned long sym_phy_rst = kln("dsi_ctrl_phy_reset_config");
     if (phy0 && clk_handle) {
         unsigned char *clk_mngr = *(unsigned char **)(clk_handle + OFF_CLK_HANDLE_MNGR);
         unsigned long sym_mgr_cfg = kln("dsi_display_mgr_phy_configure");
@@ -768,6 +842,7 @@ int haotian_oc_init(void) {
                 g_clk_mngr = clk_mngr;
                 g_orig_mgr_phy_cfg = (dsi_mgr_phy_cfg_fn_t)orig_cfg;
                 g_phy_idle_ctrl = (dsi_phy_idle_ctrl_fn_t)sym_idle_ctrl;
+                g_ctrl_phy_reset = (dsi_ctrl_phy_reset_fn_t)sym_phy_rst;
                 g_dms_reinit_done = 0U;
                 __sync_synchronize();
                 *(void **)(clk_mngr + OFF_CLK_MNGR_PHY_CFG) = (void *)haotian_phy_configure_tramp;
@@ -777,11 +852,13 @@ int haotian_oc_init(void) {
             mutex_unlock(clk_lock);
         }
     }
-    _printk("\x01" "6[haotian_disp_oc] clk_mngr phy_configure hook: %s\n",
-            phy_cfg_hooked ? "on (PLL-off PHY re-init)" : "skip (resync fallback)");
+    _printk("\x01" "6[haotian_disp_oc] clk_mngr phy_configure hook: %s (phy_rst=%s ulps_req=%s)\n",
+            phy_cfg_hooked ? "on (ULPS-safe cross-1.5G PHY re-init)" : "skip (resync fallback)",
+            g_ctrl_phy_reset ? "on" : "skip",
+            g_phy_ulps_req ? "on" : "skip");
 
     refresh_connector_blobs(kln, display);
-    _printk("\x01" "6[haotian_disp_oc] activated v1.7.0: 1:1 per-tier clocks (native 1286M + 132@1414.6M + 144@1544M + 165@1768.25M) + PLL-off PHY re-init (%u modes)\n",
+    _printk("\x01" "6[haotian_disp_oc] activated v1.7.1: 1:1 per-tier clocks (native 1286M + 132@1414.6M + 144@1544M + 165@1768.25M) + ULPS-safe cross-1.5G PHY re-init (%u modes)\n",
             new_count);
     return 0;
 }
@@ -803,6 +880,7 @@ void haotian_oc_exit(void) {
         g_clk_mngr = NULL;
         g_orig_mgr_phy_cfg = NULL;
         g_phy_idle_ctrl = NULL;
+        g_ctrl_phy_reset = NULL;
         g_dms_reinit_done = 0U;
     }
 
@@ -828,7 +906,9 @@ void haotian_oc_exit(void) {
         g_orig_phy_enable = NULL;
         g_orig_phy_resync = NULL;
         g_commit_phy_timing = NULL;
+        g_phy_ulps_req = NULL;
     }
+    g_ctrl0 = NULL;
 
     if (*(unsigned char **)(g_display + OFF_DISP_MODES) == g_new_modes) {
         unsigned char *cur_mode = *(unsigned char **)(g_panel + OFF_PANEL_CUR_MODE);
