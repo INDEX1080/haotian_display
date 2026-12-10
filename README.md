@@ -1,6 +1,6 @@
 # Xiaomi 15 Pro (`haotian`) Display OC Module
 
-![Version](https://img.shields.io/badge/version-v1.0-blue)
+![Version](https://img.shields.io/badge/version-v1.1-blue)
 ![Device](https://img.shields.io/badge/device-Xiaomi%2015%20Pro%20(haotian)-orange)
 ![Panel](https://img.shields.io/badge/panel-CSOT%20M9%201440×3200-purple)
 ![Root](https://img.shields.io/badge/root-KernelSU%20%7C%20Magisk%20%7C%20APatch-green)
@@ -8,13 +8,15 @@
 基于内核模块（`.ko`）动态挂载的 **小米 15 Pro (`haotian`) 同机型多内核通用屏幕超频方案**：**不刷写 `dtbo`、不修改任何系统分区**，解锁原生满血 **`132Hz / 144Hz / 165Hz`**，并解决跨 `1.5Gbps` 频段切换花屏与 VSync/触控拍频抖动。
 
 - **模块 ID**: `haotian_display_oc`
-- **当前版本**: `v1.0` (`versionCode: 100`)
+- **当前版本**: `v1.1` (`versionCode: 110`)
 - **Author**: `GitHub:MoChara`
 - **推荐搭配 WebUI 切频引擎**: [haotian_astra](https://github.com/INDEX1080/haotian_astra)（安装后自动平滑接管守护进程控制权，无冲突共存）
 
 > [!CAUTION]
 > **使用前重要声明**：
-> 本模块仅在作者自用机型上实验并通过、达到日常使用程度（测试环境：**HyperOS `4.0.3`**，内核版本 **`6.6.118`**），且**依旧存在息屏花屏 Bug**。其他用户在刷入或使用前，请务必提前做好完整数据备份与救砖措施（如确认安全模式 / KernelSU 禁用模块 / `boot` 恢复方案）。
+> 本模块仅在作者自用机型上实验并通过、达到日常使用程度（测试环境：**HyperOS `4.0.3`**，内核版本 **`6.6.118`**）。`v1.1` 已解决息屏状态下的花屏问题，但**仍有偶发的花屏现象（不影响日用）**；其他用户在刷入或使用前，请务必提前做好完整数据备份与救砖措施（如确认安全模式 / KernelSU 禁用模块 / `boot` 恢复方案）。
+>
+> *ps. 如果有人有解决方法请求指导 qwq*
 
 ---
 
@@ -73,10 +75,10 @@
 
 ## 快速安装
 
-1. 前往 [Releases](https://github.com/INDEX1080/haotian_display/releases) 下载 `haotian_display_oc_v1.0.zip`。
+1. 前往 [Releases](https://github.com/INDEX1080/haotian_display/releases) 下载 `haotian_display_oc_v1.1.zip`。
 2. 在 **KernelSU / Magisk / APatch** 管理器中刷入，或通过命令行安装：
    ```bash
-   su -c "/data/adb/ksud module install /path/to/haotian_display_oc_v1.0.zip"
+   su -c "/data/adb/ksud module install /path/to/haotian_display_oc_v1.1.zip"
    ```
 3. 重启设备生效（如需可视化 WebUI 档位切换与单应用规则，推荐搭配安装 [haotian_astra](https://github.com/INDEX1080/haotian_astra)）。
 
@@ -116,7 +118,7 @@ su -c "sh /data/adb/modules/haotian_display_oc/oc_ctl.sh enable"
 
 ```bash
 bash ./build.sh
-# 构建产物输出至 dist/haotian_display_oc_v1.0.zip
+# 构建产物输出至 dist/haotian_display_oc_v1.1.zip
 ```
 
 ---
@@ -139,7 +141,7 @@ haotian_display/
 │   └── dynamicrate.json               # 原厂触控动态采样配置基准模板
 └── tools/
     ├── haotian_ko_patcher.c           # 原生 ARM64 多内核 ELF64 ABI 自动适配工具
-    ├── build_ksu_module.py            # KernelSU 模块打包脚本（输出 v1.0 zip）
+    ├── build_ksu_module.py            # KernelSU 模块打包脚本（输出 v1.1 zip）
     ├── diff_dtbo.py                   # DTBO FDT 解析与面板时序对比工具
     └── analyze_msm_drm.py             # msm_drm.ko 结构偏移与符号分析脚本
 ```
@@ -148,6 +150,7 @@ haotian_display/
 
 ## 免责声明
 
-- 本模块仅在作者自用小米 15 Pro（`haotian`，HyperOS `4.0.3` / 内核 `6.6.118`）上实验验证并达到日用程度，**目前仍存在息屏花屏 Bug**。
+- 本模块仅在作者自用小米 15 Pro（`haotian`，HyperOS `4.0.3` / 内核 `6.6.118`）上实验验证并达到日用程度；`v1.1` 已解决息屏状态下的花屏问题，但**仍有偶发的花屏现象（不影响日用）**。
 - 屏幕超频涉及显示硬件时序与内核模块动态加载，尽管本方案不刷写 `dtbo` 且内置异常重启自动跳过保护，不同系统版本、内核或硬件个体仍可能出现兼容性异常甚至无法开机。
 - **其他人在使用前请务必做好完整备份与救砖准备**，使用本模块所产生的任何风险均由使用者自行承担。
+- *ps. 如果有人有偶发花屏的解决方法，欢迎提 Issue / PR 指导 qwq*

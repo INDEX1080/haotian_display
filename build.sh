@@ -30,5 +30,5 @@ clang -O2 -march=armv8-a -Wall -Wextra \
     "$PROJECT_ROOT/tools/haotian_ko_patcher.c" \
     -o "$BUILD_DIR/haotian_ko_patcher"
 
-echo "[4/4] Packaging KernelSU module zip (v1.0)..."
+echo "[4/4] Packaging KernelSU module zip (v1.1)..."
 python3 "$PROJECT_ROOT/tools/build_ksu_module.py"
