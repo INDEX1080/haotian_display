@@ -36,10 +36,10 @@
 
 | 档位 | DSI Bit Clock | 传输模式 / 说明 |
 | :--- | :--- | :--- |
-| **60 / 90 / 120Hz**（含全部原生 LTPO） | `1286.0 MHz`（原厂） | 100% 原厂时脉，保证 `60→1Hz` AOD LTPO 与 `120→30Hz` 阅读 LTPO 1:1 满血不掉帧 |
-| **132Hz** | `1414.6 MHz` | 1:1 精确时脉 + 快速突发传输（`6576μs`） |
-| **144Hz** | `1544.0 MHz` | 1:1 精确时脉 + 快速突发传输（`6026μs`） |
-| **165Hz** | `1768.25 MHz` | 1:1 精确时脉 + 快速突发传输（`5262μs`） |
+| **60 / 90 / 120Hz**（含全部原生 LTPO） | `1286.0 MHz`（原厂） | 100% 原厂时脉，保证 `60.16Hz`（含 `60→1Hz` AOD LTPO）与 `120.21Hz`（含 `120→30Hz` 阅读 LTPO）满血不掉帧 |
+| **132Hz** | `1436.8 MHz` | 预留 `+2.05Hz` 硬件余量（实际 TE `~134.05Hz`，`LB<=1.5G`），快速突发传输（`~6476μs < 7460μs`） |
+| **144Hz** | `1564.8 MHz` | 预留 `+2.00Hz` 硬件余量（实际 TE `~146.00Hz`，`HB>1.5G` 整数分频 `VCO=3129.6M`），快速突发传输（`~5946μs < 6849μs`） |
+| **165Hz** | `1801.6 MHz` | 预留 `+3.09Hz` 硬件余量（实际 TE `~168.09Hz`，`HB>1.5G`），快速突发传输（`~5165μs < 5949μs`），消除 Scene `143.9/164.9` 封顶 |
 
 ---
 
@@ -49,10 +49,10 @@
    - 原生 ARM64 C 二进制（无外部依赖，耗时 `<20ms`），自动从运行内核及 `system_dlkm` / `vendor_dlkm`（`msm_drm.ko` 等）提取并动态修补 `vermagic`、全部 9 个 `__versions` CRC、`struct module` 布局与全部 5 组 KCFI 校验值（`init_module` / `cleanup_module` / `dsi_phy_hw_*_enable` / `dsi_phy_hw_*_toggle_resync_fifo` / `dsi_display_mgr_phy_configure`）。
    - 内核模块全程启用 `-mgeneral-regs-only`（零浮点/NEON 指令），遇到不兼容驱动时安全跳过加载。
 
-2. **ULPS 隔离保护的 SM8750 DSI PHY v7.2 跨 `1.5G` 实时硬件重校准（根治跨 `1.5GHz` 切换与息屏/亮屏动画期花屏）**
+2. **ULPS + Clamp 全硬件钳位保护的 SM8750 DSI PHY v7.2 跨 `1.5G` 实时硬件重校准**
    - 精准挂钩 `clk_mngr->phy_configure`（`+0x170`），在 **3nm PLL 关断窗口（`PHY+0x3c bit0 == 0`）** 内按频段分流：
      - **同频段切换（`120↔132Hz`、`144↔165Hz`）**：绝不开关 PHY（不碰 `0x1ac`），仅在 PLL 关断下提交 `TIMING_CTRL_0..13`，零 ULPS 扰动；
-     - **跨 `1.5G` 频段切换（`132↔144Hz` 等）**：严格遵循高通原生 SM8750 Idle PC 保护顺序（`dsi_phy_idle_ctrl(0) → dsi_ctrl_phy_reset_config(0) → dsi_phy_idle_ctrl(1) → ULPS 重入 → dsi_ctrl_phy_reset_config(1)`），触发 `0x138/0x13c/0x1c0..0x1f4` 硬件重校准并防止 `lane_settings` 在 ULPS 期间误驱动 `lane0` 干扰面板，消除首次切档与动画/背光渐变期花屏。
+     - **跨 `1.5G` 频段切换（`132↔144Hz` 等）**：100% 对齐高通原生 SM8750 Idle PC 硬件钳位保护序列（`dsi_phy_idle_ctrl(0) → dsi_ctrl/phy_set_clamp_state(1) → dsi_ctrl_phy_reset_config(0) → dsi_phy_idle_ctrl(1) → ULPS 重入 → dsi_ctrl_phy_reset_config(1) → dsi_ctrl/phy_set_clamp_state(0)`），防止 PHY 开关期间 MIPI 引脚脱离钳位干扰面板。
 
 3. **DRM 元数据 1:1 同步重建**
    - 加载/卸载 KO 时同步刷新 `sde_connector_fill_modes` 与小米 `mi_mode_info` DRM blob 属性，避免 SurfaceFlinger `ddic_mode` 分组错位。
@@ -130,7 +130,7 @@ haotian_display/
 ├── README.md                          # 项目说明
 ├── build.sh                           # 一键编译 KO + 守护进程 + 多内核适配工具并打包 KSU 模块
 ├── kernel/
-│   ├── haotian_disp_oc.c              # 内核模块源码（1:1 全档满血时钟 + ULPS 隔离保护跨 1.5G PHY 重校准）
+│   ├── haotian_disp_oc.c              # 内核模块源码（全超频档位 +2/+2/+3Hz 余量 + ULPS+Clamp 保护跨 1.5G PHY 重校准）
 │   └── haotian_disp_oc_meta.S         # 模块元数据（可原地修补 vermagic / __this_module / KCFI 跳板）
 ├── daemon/
 │   └── haotian_ltpo_tierd.c           # 零轮询内核事件驱动分档 LTPO + 触控采样率联动守护进程

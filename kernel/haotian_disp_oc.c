@@ -54,9 +54,9 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 #define OFF_HOST_DATA_LANES  0x08UL
 #define OFF_HOST_PHY_TYPE    0x38UL
 
-#define OC_132_CLK           1414600000ULL
-#define OC_144_CLK           1544000000ULL
-#define OC_165_CLK           1768250000ULL
+#define OC_132_CLK           1436800000ULL
+#define OC_144_CLK           1564800000ULL
+#define OC_165_CLK           1801600000ULL
 
 #define OFF_DRM_DEV_PRIV    0x38UL
 #define OFF_DRM_MC_MUTEX    0x1b0UL
@@ -122,6 +122,8 @@ typedef void (*dsi_phy_commit_fn_t)(void *hw, void *timing);
 typedef int (*dsi_mgr_phy_cfg_fn_t)(void *display, int commit);
 typedef int (*dsi_phy_idle_ctrl_fn_t)(void *phy, int enable);
 typedef int (*dsi_ctrl_phy_reset_fn_t)(void *ctrl, int enable);
+typedef int (*dsi_ctrl_clamp_fn_t)(void *ctrl, int enable, int ulps_enabled);
+typedef int (*dsi_phy_clamp_fn_t)(void *phy, int enable);
 typedef void (*dsi_phy_ulps_req_fn_t)(void *hw, void *cfg, uint32_t lanes);
 typedef int (*sde_connector_fill_modes_t)(void *conn, uint32_t max_w, uint32_t max_h);
 typedef int (*sde_connector_get_mode_info_t)(void *conn, void *drm_mode, void *sub_mode, void *mode_info);
@@ -143,19 +145,24 @@ struct oc_target {
     uint32_t dt_mdp_tt_us;
 };
 
-/* True 1:1 per-tier clocks + ULPS-safe SM8750 PHY v7.2 re-init on cross-1.5G live DMS (v1.7.1):
+/* Per-tier OC clocks with +2/+2/+3Hz headroom + ULPS/Clamp-protected SM8750 PHY v7.2 re-init (v1.7.4):
  * - All 8 native modes (60/90/120Hz + LTPO auto/idle/test) remain 100% stock 1286.0M (LB<=1.5G):
- *   exact 60.0Hz (60->1Hz AOD LTPO), 90.0Hz, and 120.0Hz (120->30Hz reading LTPO) with zero slip.
- * - 132Hz @ 1414.6M (LB<=1.5G), 144Hz @ 1544.0M (HB>1.5G), 165Hz @ 1768.25M (HB>1.5G), each with
- *   mdp_tt=dsi_tt (< 1/fps) and exact Qualcomm-computed TIMING_CTRL_0..13.
+ *   exact 60.16Hz (60->1Hz AOD LTPO), 90Hz, and 120.21Hz (120->30Hz reading LTPO).
+ * - All 3 OC tiers reserve +2/+2/+3Hz real hardware TE headroom (+1.39%~+1.87%, well within
+ *   VSyncReactor ±10%, mi_sde_encoder_save_vsync_info ±10%, and VSyncPredictor ±20%) while keeping
+ *   132/144/165Hz nominal mode compatibility:
+ *   132Hz @ 1436.8M (LB<=1.5G, ~134.05Hz +2.05Hz), 144Hz @ 1564.8M (HB>1.5G, ~146.00Hz +2.00Hz,
+ *   exact integer-N VCO=3129.6M=163*19.2M >=3.1G), 165Hz @ 1801.6M (HB>1.5G, ~168.09Hz +3.09Hz),
+ *   each with mdp_tt=dsi_tt (< 1/fps) and exact Qualcomm-computed TIMING_CTRL_0..13.
  * - Hooking clk_mngr->phy_configure (+0x170) intercepts the PLL-OFF window inside
  *   dsi_clk_update_link_clk_state (HS stopped, 3nm PLL OFF, esc_clk ON, ULPS active):
  *   1. Same-band switches (LB<->LB: 120<->132; HB<->HB: 144<->165): NEVER power-cycle PHY (0x1ac);
  *      only commit TIMING_CTRL_0..13 while PLL=OFF (zero ULPS/lane disturbance).
  *   2. Cross-1.5G switches (LB<->HB: 132<->144): execute Qualcomm's exact SM8750 Idle-PC sequence
- *      (dsi_phy_idle_ctrl(0) -> dsi_ctrl_phy_reset_config(0) -> dsi_phy_idle_ctrl(1) ->
- *       re-assert PHY ULPS before unmask -> dsi_ctrl_phy_reset_config(1)) so 0x10c/ec/f4/f8 +
- *      0x138/13c/1c0..1f4 recalibrate cleanly without knocking lane0 out of ULPS! */
+ *      (dsi_phy_idle_ctrl(0) -> dsi_ctrl/phy_set_clamp_state(1) -> dsi_ctrl_phy_reset_config(0) ->
+ *       dsi_phy_idle_ctrl(1) -> re-assert PHY ULPS -> dsi_ctrl_phy_reset_config(1) ->
+ *       dsi_ctrl/phy_set_clamp_state(0)) so 0x10c/ec/f4/f8 + 0x138/13c/1c0..1f4 recalibrate cleanly
+ *      under full hardware pin clamping without disturbing lane0/ULPS! */
 static const struct oc_target oc_targets[3] = {
     { 40U, 132U, OC_132_CLK, 0U },
     { 30U, 144U, OC_144_CLK, 0U },
@@ -175,6 +182,8 @@ static dsi_phy_commit_fn_t g_commit_phy_timing;
 static dsi_mgr_phy_cfg_fn_t g_orig_mgr_phy_cfg;
 static dsi_phy_idle_ctrl_fn_t g_phy_idle_ctrl;
 static dsi_ctrl_phy_reset_fn_t g_ctrl_phy_reset;
+static dsi_ctrl_clamp_fn_t g_ctrl_clamp;
+static dsi_phy_clamp_fn_t g_phy_clamp;
 static dsi_phy_ulps_req_fn_t g_phy_ulps_req;
 static volatile uint32_t g_dms_reinit_done;
 static int g_phy_is_v72;
@@ -228,6 +237,8 @@ int haotian_phy_configure_hook(void *disp, int commit) {
     dsi_mgr_phy_cfg_fn_t orig_cfg = g_orig_mgr_phy_cfg;
     dsi_phy_idle_ctrl_fn_t fn_idle = g_phy_idle_ctrl;
     dsi_ctrl_phy_reset_fn_t fn_phy_rst = g_ctrl_phy_reset;
+    dsi_ctrl_clamp_fn_t fn_ctrl_clamp = g_ctrl_clamp;
+    dsi_phy_clamp_fn_t fn_phy_clamp = g_phy_clamp;
     dsi_phy_ulps_req_fn_t fn_ulps_req = g_phy_ulps_req;
     dsi_phy_commit_fn_t fn_commit = g_commit_phy_timing;
 
@@ -266,9 +277,23 @@ int haotian_phy_configure_hook(void *disp, int commit) {
                             (unsigned long long)live_clk,
                             new_hb ? "HB>1.5G" : "LB<=1.5G");
                 } else {
-                    /* Crossing 1.5Gbps boundary: Qualcomm-identical ULPS-safe PHY re-init while PLL=OFF */
+                    /* Crossing 1.5Gbps boundary: Qualcomm-identical Idle-PC ULPS + Clamp PHY re-init:
+                     * dsi_phy_idle_ctrl(0) -> set_clamp(1) -> phy_reset_config(0) ->
+                     * dsi_phy_idle_ctrl(1) -> ulps_request -> phy_reset_config(1) -> set_clamp(0) */
                     uint8_t ulps_en = *(volatile uint8_t *)(display + OFF_DISP_ULPS_EN);
                     int rc_off = fn_idle((void *)phy0, 0);
+                    int did_clamp = 0;
+                    int rc_clmp1 = 0;
+                    if (rc_off == 0) {
+                        if (ctrl0 && fn_ctrl_clamp) {
+                            rc_clmp1 |= fn_ctrl_clamp((void *)ctrl0, 1, (int)ulps_en);
+                            did_clamp = 1;
+                        }
+                        if (fn_phy_clamp) {
+                            rc_clmp1 |= fn_phy_clamp((void *)phy0, 1);
+                            did_clamp = 1;
+                        }
+                    }
                     int rc_rst0 = (ctrl0 && fn_phy_rst) ? fn_phy_rst((void *)ctrl0, 0) : 0;
                     *(uint64_t *)(cfg + OFF_PHY_CFG_CLK) = live_clk;
                     int rc_on = fn_idle((void *)phy0, 1);
@@ -287,6 +312,13 @@ int haotian_phy_configure_hook(void *disp, int commit) {
                         did_ulps = 1;
                     }
                     int rc_rst1 = (ctrl0 && fn_phy_rst) ? fn_phy_rst((void *)ctrl0, 1) : 0;
+                    int rc_clmp0 = 0;
+                    if (did_clamp) {
+                        if (ctrl0 && fn_ctrl_clamp)
+                            rc_clmp0 |= fn_ctrl_clamp((void *)ctrl0, 0, (int)ulps_en);
+                        if (fn_phy_clamp)
+                            rc_clmp0 |= fn_phy_clamp((void *)phy0, 0);
+                    }
                     if (rc_off == 0 && rc_on == 0) {
                         g_dms_reinit_done = 1U;
                         __sync_synchronize();
@@ -298,11 +330,12 @@ int haotian_phy_configure_hook(void *disp, int commit) {
                     uint32_t r13c = *(volatile uint32_t *)(mmio_base + 0x13cUL);
                     uint32_t r1c0 = *(volatile uint32_t *)(mmio_base + 0x1c0UL);
                     uint32_t r1c4 = *(volatile uint32_t *)(mmio_base + 0x1c4UL);
-                    _printk("\x01" "6[haotian_disp_oc] live DMS PHY re-init (PLL=OFF, ULPS-safe): %llu->%llu (%s) rc=(%d,%d) rst=(%d,%d) ulps=%u/%d f4=%02x f8=%02x 10c=%02x cal=(%02x,%02x,%02x,%02x)\n",
+                    _printk("\x01" "6[haotian_disp_oc] live DMS PHY re-init (PLL=OFF, ULPS+Clamp): %llu->%llu (%s) rc=(%d,%d) rst=(%d,%d) clmp=(%d,%d) ulps=%u/%d f4=%02x f8=%02x 10c=%02x cal=(%02x,%02x,%02x,%02x)\n",
                             (unsigned long long)old_clk,
                             (unsigned long long)live_clk,
                             new_hb ? "HB>1.5G" : "LB<=1.5G",
-                            rc_off, rc_on, rc_rst0, rc_rst1, (unsigned int)ulps_en, did_ulps,
+                            rc_off, rc_on, rc_rst0, rc_rst1, rc_clmp1, rc_clmp0,
+                            (unsigned int)ulps_en, did_ulps,
                             rf4, rf8, r10c, r138, r13c, r1c0, r1c4);
                 }
             }
@@ -825,10 +858,12 @@ int haotian_oc_init(void) {
 
     /* Hook clk_mngr->phy_configure (+0x170) outside disp_lock under clk_mutex so live DMS
      * re-initializes the SM8750 DSI PHY v7.2 ONLY on cross-1.5G transitions while PLL is OFF
-     * (PHY+0x3c bit0 == 0), wrapped in Qualcomm's ULPS-safe phy_reset_config(0/1) + ulps_request
+     * (PHY+0x3c bit0 == 0), wrapped in Qualcomm's exact Idle-PC ULPS + Clamp + phy_reset_config
      * sequence; same-band transitions commit TIMING_CTRL with zero PHY reset. Zero boot impact. */
     int phy_cfg_hooked = 0;
     unsigned long sym_phy_rst = kln("dsi_ctrl_phy_reset_config");
+    unsigned long sym_ctrl_clamp = kln("dsi_ctrl_set_clamp_state");
+    unsigned long sym_phy_clamp = kln("dsi_phy_set_clamp_state");
     if (phy0 && clk_handle) {
         unsigned char *clk_mngr = *(unsigned char **)(clk_handle + OFF_CLK_HANDLE_MNGR);
         unsigned long sym_mgr_cfg = kln("dsi_display_mgr_phy_configure");
@@ -843,6 +878,8 @@ int haotian_oc_init(void) {
                 g_orig_mgr_phy_cfg = (dsi_mgr_phy_cfg_fn_t)orig_cfg;
                 g_phy_idle_ctrl = (dsi_phy_idle_ctrl_fn_t)sym_idle_ctrl;
                 g_ctrl_phy_reset = (dsi_ctrl_phy_reset_fn_t)sym_phy_rst;
+                g_ctrl_clamp = (dsi_ctrl_clamp_fn_t)sym_ctrl_clamp;
+                g_phy_clamp = (dsi_phy_clamp_fn_t)sym_phy_clamp;
                 g_dms_reinit_done = 0U;
                 __sync_synchronize();
                 *(void **)(clk_mngr + OFF_CLK_MNGR_PHY_CFG) = (void *)haotian_phy_configure_tramp;
@@ -852,13 +889,15 @@ int haotian_oc_init(void) {
             mutex_unlock(clk_lock);
         }
     }
-    _printk("\x01" "6[haotian_disp_oc] clk_mngr phy_configure hook: %s (phy_rst=%s ulps_req=%s)\n",
-            phy_cfg_hooked ? "on (ULPS-safe cross-1.5G PHY re-init)" : "skip (resync fallback)",
+    _printk("\x01" "6[haotian_disp_oc] clk_mngr phy_configure hook: %s (phy_rst=%s clamp=%s/%s ulps_req=%s)\n",
+            phy_cfg_hooked ? "on (ULPS+Clamp cross-1.5G PHY re-init)" : "skip (resync fallback)",
             g_ctrl_phy_reset ? "on" : "skip",
+            g_ctrl_clamp ? "on" : "skip",
+            g_phy_clamp ? "on" : "skip",
             g_phy_ulps_req ? "on" : "skip");
 
     refresh_connector_blobs(kln, display);
-    _printk("\x01" "6[haotian_disp_oc] activated v1.7.1: 1:1 per-tier clocks (native 1286M + 132@1414.6M + 144@1544M + 165@1768.25M) + ULPS-safe cross-1.5G PHY re-init (%u modes)\n",
+    _printk("\x01" "6[haotian_disp_oc] activated v1.7.4: per-tier OC +2/+2/+3Hz headroom (native 1286M + 132@1436.8M/~134Hz + 144@1564.8M/~146Hz + 165@1801.6M/~168Hz) + ULPS+Clamp cross-1.5G PHY re-init (%u modes)\n",
             new_count);
     return 0;
 }
@@ -881,6 +920,8 @@ void haotian_oc_exit(void) {
         g_orig_mgr_phy_cfg = NULL;
         g_phy_idle_ctrl = NULL;
         g_ctrl_phy_reset = NULL;
+        g_ctrl_clamp = NULL;
+        g_phy_clamp = NULL;
         g_dms_reinit_done = 0U;
     }
 
