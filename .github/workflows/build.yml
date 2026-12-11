@@ -1,0 +1,75 @@
+name: Build & Update Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Target GitHub Release tag to update (leave empty to build artifact only)'
+        required: false
+        default: 'v1.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile ARM64 KO, daemons & package module zip
+        run: |
+          set -euo pipefail
+          NDK_BIN="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME}}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CLANG="$NDK_BIN/clang"
+          LLD="$NDK_BIN/ld.lld"
+          CC="$NDK_BIN/aarch64-linux-android34-clang"
+          STRIP="$NDK_BIN/llvm-strip"
+          OBJDUMP="$NDK_BIN/llvm-objdump"
+
+          mkdir -p build dist
+
+          echo "[1/4] Compiling kernel module (haotian_disp_oc.ko)..."
+          "$CLANG" -target aarch64-linux-gnu -march=armv8-a -mgeneral-regs-only -O2 \
+              -fno-builtin -fno-stack-protector -fno-pic -fno-pie \
+              -mcmodel=large -ffreestanding -nostdlib -Wall -Wextra \
+              -c kernel/haotian_disp_oc.c -o build/haotian_disp_oc_c.o
+          "$CLANG" -target aarch64-linux-gnu -march=armv8-a \
+              -c kernel/haotian_disp_oc_meta.S -o build/haotian_disp_oc_meta.o
+          "$LLD" -r build/haotian_disp_oc_c.o build/haotian_disp_oc_meta.o -o build/haotian_disp_oc.ko
+
+          echo "[audit] Checking zero FP/NEON instructions in haotian_disp_oc.ko..."
+          if "$OBJDUMP" -d build/haotian_disp_oc.ko | grep -E '\b(v[0-9]+\.|q[0-9]+|d[0-9]+|s[0-9]+|fmov|fadd|fmul)\b'; then
+            echo "ERROR: FP/NEON instructions detected in KO!"
+            exit 1
+          fi
+          echo "FP_NEON_CLEAN=OK"
+
+          echo "[2/4] Compiling per-tier LTPO daemon (haotian_ltpo_tierd)..."
+          "$CC" -O2 -Wall -Wextra daemon/haotian_ltpo_tierd.c -lm -o build/haotian_ltpo_tierd
+          "$STRIP" build/haotian_ltpo_tierd
+          readelf -l build/haotian_ltpo_tierd | grep -q '/system/bin/linker64'
+
+          echo "[3/4] Compiling multi-kernel ABI auto-patcher (haotian_ko_patcher)..."
+          "$CC" -O2 -Wall -Wextra tools/haotian_ko_patcher.c -o build/haotian_ko_patcher
+          "$STRIP" build/haotian_ko_patcher
+          readelf -l build/haotian_ko_patcher | grep -q '/system/bin/linker64'
+
+          echo "[4/4] Packaging KernelSU module zip..."
+          python3 tools/build_ksu_module.py
+          OUT_ZIP="$(ls -1 dist/haotian_display_oc_*.zip | head -n 1)"
+          echo "OUT_ZIP=$OUT_ZIP" >> "$GITHUB_ENV"
+          ls -lh "$OUT_ZIP"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haotian_display-module
+          path: ${{ env.OUT_ZIP }}
+
+      - name: Update GitHub Release asset
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" "$OUT_ZIP" --clobber
