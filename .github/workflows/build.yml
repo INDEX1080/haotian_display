@@ -39,7 +39,7 @@ jobs:
           "$LLD" -r build/haotian_disp_oc_c.o build/haotian_disp_oc_meta.o -o build/haotian_disp_oc.ko
 
           echo "[audit] Checking zero FP/NEON instructions in haotian_disp_oc.ko..."
-          if "$OBJDUMP" -d build/haotian_disp_oc.ko | grep -E '\b(v[0-9]+\.|q[0-9]+|d[0-9]+|s[0-9]+|fmov|fadd|fmul)\b'; then
+          if "$OBJDUMP" -d --no-show-raw-insn build/haotian_disp_oc.ko | awk -F'\t' 'NF>=2 {print $2, $3}' | grep -E '\b(v[0-9]+\.|[qds][0-9]+|fmov|fadd|fmul)\b'; then
             echo "ERROR: FP/NEON instructions detected in KO!"
             exit 1
           fi
