@@ -1,6 +1,6 @@
 # Xiaomi 15 Pro (`haotian`) Display OC Module
 
-![Version](https://img.shields.io/badge/version-v1.1-blue)
+![Version](https://img.shields.io/badge/version-v1.2-blue)
 ![Device](https://img.shields.io/badge/device-Xiaomi%2015%20Pro%20(haotian)-orange)
 ![Panel](https://img.shields.io/badge/panel-CSOT%20M9%201440×3200-purple)
 ![Root](https://img.shields.io/badge/root-KernelSU%20%7C%20Magisk%20%7C%20APatch-green)
@@ -8,7 +8,7 @@
 基于内核模块（`.ko`）动态挂载的 **小米 15 Pro (`haotian`) 同机型多内核通用屏幕超频方案**：**不刷写 `dtbo`、不修改任何系统分区**，解锁原生满血 **`132Hz / 144Hz / 165Hz`**，并解决跨 `1.5Gbps` 频段切换花屏与 VSync/触控拍频抖动。
 
 - **模块 ID**: `haotian_display_oc`
-- **当前版本**: `v1.1` (`versionCode: 110`)
+- **当前版本**: `v1.2` (`versionCode: 120`，提供 `fullspeed` 与 `unified` 双架构版本)
 - **Author**: `GitHub:MoChara`
 - **推荐搭配 WebUI 切频引擎**: [haotian_astra](https://github.com/INDEX1080/haotian_astra)（安装后自动平滑接管守护进程控制权，无冲突共存）
 
@@ -33,7 +33,16 @@
 
 ---
 
-## 刷新率与 1:1 精确硬件时脉对照
+## 双架构版本对比（`v1.2` 新增）
+
+单份内核源码支持 `HAOTIAN_OC_UNIFIED=0|1` 双架构构建，按个人偏好在 [Releases](https://github.com/INDEX1080/haotian_display/releases) 二选一刷入（随时可互刷切换）：
+
+| 版本 | 文件名 | 时钟架构 | 优势 | 权衡 |
+| :--- | :--- | :--- | :--- | :--- |
+| **分档满血版 (`fullspeed`)** | `haotian_display_oc_v1.2_fullspeed.zip` | 原生 8 档 `1286.0M` + `132@1436.8M` / `144@1564.8M` / `165@1801.6M` | 原生 `60.16Hz / 120.21Hz` 与全部超频档均 1:1 满血 | 久留高频后大幅降频（如 `144→120`）可能出现 CSOT M9 面板物理特性导致的 1–2s 单次灰条 |
+| **统一高频零灰条版 (`unified`)** | `haotian_display_oc_v1.2_unified.zip` | 原生 8 档 + `132/144Hz` 共 **10 档**统一 `1564.8M`（`HB>1.5G`），`165Hz` 独立 `1801.6M` | 日用 `144Hz (~146Hz)` 与游戏 `165Hz (~168Hz)` 双满血，**`144↔120↔60↔锁屏/AOD/解锁` 全程 0 换频、彻底 0 灰条** | 原生 `120Hz` 拍频约 `~107Hz`、`60Hz` 约 `~50Hz` |
+
+## 刷新率与精确硬件时脉对照（`fullspeed` 分档版）
 
 原地替换原厂 `40 / 30 / 24Hz` 槽位为 `132 / 144 / 165Hz`，保留全部 8 个原生与 LTPO 模式（模式总数维持 11 个）：
 
@@ -78,10 +87,10 @@
 
 ## 快速安装
 
-1. 前往 [Releases](https://github.com/INDEX1080/haotian_display/releases) 下载 `haotian_display_oc_v1.1.zip`。
+1. 前往 [Releases](https://github.com/INDEX1080/haotian_display/releases) 按需下载 `haotian_display_oc_v1.2_fullspeed.zip`（分档满血版）或 `haotian_display_oc_v1.2_unified.zip`（统一高频零灰条版）。
 2. 在 **KernelSU / Magisk / APatch** 管理器中刷入，或通过命令行安装：
    ```bash
-   su -c "/data/adb/ksud module install /path/to/haotian_display_oc_v1.1.zip"
+   su -c "/data/adb/ksud module install /path/to/haotian_display_oc_v1.2_unified.zip"
    ```
 3. 重启设备生效（如需可视化 WebUI 档位切换与单应用规则，推荐搭配安装 [haotian_astra](https://github.com/INDEX1080/haotian_astra)）。
 
@@ -120,8 +129,9 @@ su -c "sh /data/adb/modules/haotian_display_oc/oc_ctl.sh enable"
 在 ARM64 Android 环境（如 Termux，需安装 `clang`、`lld`、`python3`）执行：
 
 ```bash
-bash ./build.sh
-# 构建产物输出至 dist/haotian_display_oc_v1.1.zip
+bash ./build.sh            # 同时构建 fullspeed 与 unified 双版本
+# 或单独构建：bash ./build.sh fullspeed | bash ./build.sh unified
+# 构建产物输出至 dist/haotian_display_oc_v1.2_{fullspeed,unified}.zip
 ```
 
 ---
@@ -144,7 +154,7 @@ haotian_display/
 │   └── dynamicrate.json               # 原厂触控动态采样配置基准模板
 └── tools/
     ├── haotian_ko_patcher.c           # 原生 ARM64 多内核 ELF64 ABI 自动适配工具
-    ├── build_ksu_module.py            # KernelSU 模块打包脚本（输出 v1.1 zip）
+    ├── build_ksu_module.py            # KernelSU 模块打包脚本（输出 v1.2 fullspeed/unified zip）
     ├── diff_dtbo.py                   # DTBO FDT 解析与面板时序对比工具
     └── analyze_msm_drm.py             # msm_drm.ko 结构偏移与符号分析脚本
 ```

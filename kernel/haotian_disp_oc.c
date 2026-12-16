@@ -54,6 +54,10 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 #define OFF_HOST_DATA_LANES  0x08UL
 #define OFF_HOST_PHY_TYPE    0x38UL
 
+#ifndef HAOTIAN_OC_UNIFIED
+#define HAOTIAN_OC_UNIFIED   0
+#endif
+
 #define OC_132_CLK           1436800000ULL
 #define OC_144_CLK           1564800000ULL
 #define OC_165_CLK           1801600000ULL
@@ -145,28 +149,27 @@ struct oc_target {
     uint32_t dt_mdp_tt_us;
 };
 
-/* Per-tier OC clocks with +2/+2/+3Hz headroom + ULPS/Clamp-protected SM8750 PHY v7.2 re-init (v1.7.4):
- * - All 8 native modes (60/90/120Hz + LTPO auto/idle/test) remain 100% stock 1286.0M (LB<=1.5G):
- *   exact 60.16Hz (60->1Hz AOD LTPO), 90Hz, and 120.21Hz (120->30Hz reading LTPO).
- * - All 3 OC tiers reserve +2/+2/+3Hz real hardware TE headroom (+1.39%~+1.87%, well within
- *   VSyncReactor ±10%, mi_sde_encoder_save_vsync_info ±10%, and VSyncPredictor ±20%) while keeping
- *   132/144/165Hz nominal mode compatibility:
- *   132Hz @ 1436.8M (LB<=1.5G, ~134.05Hz +2.05Hz), 144Hz @ 1564.8M (HB>1.5G, ~146.00Hz +2.00Hz,
- *   exact integer-N VCO=3129.6M=163*19.2M >=3.1G), 165Hz @ 1801.6M (HB>1.5G, ~168.09Hz +3.09Hz),
- *   each with mdp_tt=dsi_tt (< 1/fps) and exact Qualcomm-computed TIMING_CTRL_0..13.
- * - Hooking clk_mngr->phy_configure (+0x170) intercepts the PLL-OFF window inside
- *   dsi_clk_update_link_clk_state (HS stopped, 3nm PLL OFF, esc_clk ON, ULPS active):
- *   1. Same-band switches (LB<->LB: 120<->132; HB<->HB: 144<->165): NEVER power-cycle PHY (0x1ac);
- *      only commit TIMING_CTRL_0..13 while PLL=OFF (zero ULPS/lane disturbance).
- *   2. Cross-1.5G switches (LB<->HB: 132<->144): execute Qualcomm's exact SM8750 Idle-PC sequence
- *      (dsi_phy_idle_ctrl(0) -> dsi_ctrl/phy_set_clamp_state(1) -> dsi_ctrl_phy_reset_config(0) ->
- *       dsi_phy_idle_ctrl(1) -> re-assert PHY ULPS -> dsi_ctrl_phy_reset_config(1) ->
- *       dsi_ctrl/phy_set_clamp_state(0)) so 0x10c/ec/f4/f8 + 0x138/13c/1c0..1f4 recalibrate cleanly
- *      under full hardware pin clamping without disturbing lane0/ULPS! */
+/* Dual-profile OC clock architecture with +2/+2/+3Hz headroom + SM8750 PHY v7.2 hooks (v1.7.5):
+ * - Profile 0 (fullspeed, HAOTIAN_OC_UNIFIED=0):
+ *     All 8 native modes (60/90/120Hz + LTPO auto/idle/test) remain 100% stock 1286.0M (LB<=1.5G)
+ *     for exact 1:1 60.16Hz / 120.21Hz; OC tiers run 132@1436.8M (~134Hz), 144@1564.8M (~146Hz,
+ *     exact integer-N VCO=3129.6M), 165@1801.6M (~168Hz), with ULPS+Clamp cross-1.5G PHY re-init.
+ * - Profile 1 (unified, HAOTIAN_OC_UNIFIED=1):
+ *     All 10 non-165Hz modes (60/90/120/132/144Hz + all native LTPO auto/idle/test) share unified
+ *     1564.8M (HB>1.5G, exact integer-N VCO=3129.6M, mdp_tt=dsi_tt~5946us, exact TIMING_CTRL_0..13)
+ *     -> full-speed ~146Hz daily + ZERO MIPI clock change across 144<->120<->60<->Lock/AOD/Unlock
+ *     (eliminates CSOT M9 downward-clock gray stripe completely in daily & AOD use; trade-off:
+ *     native 120/60Hz beat-slip to ~107/50Hz). 165Hz runs 1801.6M (~168Hz, same HB>1.5G band). */
 static const struct oc_target oc_targets[3] = {
+#if HAOTIAN_OC_UNIFIED
+    { 40U, 132U, OC_144_CLK, 0U },
+    { 30U, 144U, OC_144_CLK, 0U },
+    { 24U, 165U, OC_165_CLK, 0U },
+#else
     { 40U, 132U, OC_132_CLK, 0U },
     { 30U, 144U, OC_144_CLK, 0U },
     { 24U, 165U, OC_165_CLK, 0U },
+#endif
 };
 
 /* Saved state for clean rollback on rmmod */
@@ -763,8 +766,69 @@ int haotian_oc_init(void) {
                 mdp_tt, dsi_tt, pix_khz, phy_ok ? "calc" : "base");
     }
 
-    /* All 8 native modes (60/90/120Hz + LTPO auto/idle/test) remain 100% stock 1286.0M so 60Hz LTPO
-     * and 120Hz LTPO run at exact 1:1 60.0Hz / 120.0Hz panel TE without any beat slip. */
+#if HAOTIAN_OC_UNIFIED
+    /* Unified HB profile: move all 8 native modes (60/90/120Hz + LTPO auto/idle/test) onto
+     * 1564.80 MHz (same exact integer-N HB>1.5G clock as 132/144Hz) with freshly duplicated
+     * priv_info, recalculated mdp_tt=dsi_tt (~5946us), and exact Qualcomm TIMING_CTRL_0..13.
+     * Result: 144Hz full speed (~146Hz) + ZERO MIPI clock change across 144<->120<->60<->AOD. */
+    for (uint32_t i = 0; i < old_count; i++) {
+        if ((int)i == target_slots[0] || (int)i == target_slots[1] || (int)i == target_slots[2])
+            continue;
+        unsigned char *m = new_modes + (size_t)i * DSI_MODE_SIZE;
+        unsigned char *orig_priv = *(unsigned char **)(m + OFF_MODE_PRIV);
+        if (!orig_priv)
+            continue;
+        unsigned char *new_priv = (unsigned char *)kmemdup(orig_priv, DSI_PRIV_INFO_SIZE, GFP_KERNEL);
+        if (!new_priv) {
+            _printk("\x01" "3[haotian_disp_oc] failed to dup native priv_info for slot[%u]\n", i);
+            mutex_unlock(disp_lock);
+            return -12;
+        }
+        uint32_t fps = *(uint32_t *)(m + OFF_MODE_FPS);
+        uint32_t idx = *(uint32_t *)(m + OFF_MODE_IDX);
+        *(unsigned char **)(m + OFF_MODE_PRIV) = new_priv;
+        *(uint64_t *)(m + OFF_MODE_CLK) = OC_144_CLK;
+        *(uint64_t *)(new_priv + OFF_PRIV_CLK) = OC_144_CLK;
+        *(uint32_t *)(new_priv + OFF_PRIV_MDP_TT) = 0U;
+
+        fn_calc_tt((void *)(panel + OFF_PANEL_HOST_CFG), (void *)m, ctrl_val);
+
+        uint32_t mdp_tt = *(uint32_t *)(m + OFF_MODE_MDP_TT);
+        uint32_t dsi_tt = *(uint32_t *)(m + OFF_MODE_DSI_TT);
+        uint64_t min_clk = *(uint64_t *)(m + OFF_MODE_MIN_CLK);
+        uint32_t pix_khz = *(uint32_t *)(m + OFF_MODE_PIX_KHZ);
+
+        *(uint32_t *)(new_priv + OFF_PRIV_MDP_TT) = mdp_tt;
+        *(uint32_t *)(new_priv + OFF_PRIV_DSI_TT) = dsi_tt;
+        *(uint64_t *)(new_priv + OFF_PRIV_MIN_CLK) = min_clk;
+
+        int phy_ok = 0;
+        if (can_calc_phy) {
+            unsigned char phy_out[0x100];
+            for (size_t z = 0; z < sizeof(phy_out); z++) phy_out[z] = 0;
+            int prc = fn_calc_phy((void *)(phy0 + OFF_PHY_HW), (void *)m,
+                                  (void *)(panel + OFF_PANEL_HOST_CFG), (void *)phy_out, 1U);
+            uint32_t pcnt = *(uint32_t *)(phy_out + 0x44);
+            if (prc == 0 && pcnt == 14U) {
+                uint32_t *new_phy_val = (uint32_t *)__kmalloc(14U * sizeof(uint32_t), GFP_KERNEL);
+                if (new_phy_val) {
+                    for (uint32_t j = 0; j < 14U; j++) {
+                        new_phy_val[j] = (uint32_t)phy_out[0x34U + j];
+                    }
+                    *(uint32_t **)(new_priv + OFF_PRIV_PHY_VAL) = new_phy_val;
+                    *(uint32_t *)(new_priv + OFF_PRIV_PHY_LEN) = 14U;
+                    phy_ok = 1;
+                }
+            }
+        }
+        _printk("\x01" "6[haotian_disp_oc] slot[%u] unified native (idx=%u): @%uHz clk=%llu tt=(%u,%u) pix=%u phy=%s\n",
+                i, idx, fps, (unsigned long long)OC_144_CLK, mdp_tt, dsi_tt, pix_khz,
+                phy_ok ? "calc" : "base");
+    }
+#else
+    /* Full-speed per-tier profile: all 8 native modes (60/90/120Hz + LTPO auto/idle/test) remain
+     * 100% stock 1286.0M so 60Hz LTPO and 120Hz LTPO run at exact 1:1 60.0Hz / 120.0Hz panel TE. */
+#endif
     unsigned char *cur_mode = *(unsigned char **)(panel + OFF_PANEL_CUR_MODE);
     if (cur_mode >= old_modes && cur_mode < old_modes + (size_t)old_count * DSI_MODE_SIZE) {
         size_t off = (size_t)(cur_mode - old_modes);
@@ -897,8 +961,13 @@ int haotian_oc_init(void) {
             g_phy_ulps_req ? "on" : "skip");
 
     refresh_connector_blobs(kln, display);
-    _printk("\x01" "6[haotian_disp_oc] activated v1.7.4: per-tier OC +2/+2/+3Hz headroom (native 1286M + 132@1436.8M/~134Hz + 144@1564.8M/~146Hz + 165@1801.6M/~168Hz) + ULPS+Clamp cross-1.5G PHY re-init (%u modes)\n",
+#if HAOTIAN_OC_UNIFIED
+    _printk("\x01" "6[haotian_disp_oc] activated v1.7.5-unified: unified HB 1564.8M (10 modes 60..144Hz/LTPO, 144@~146Hz zero-stripe) + 165@1801.6M/~168Hz (%u modes)\n",
             new_count);
+#else
+    _printk("\x01" "6[haotian_disp_oc] activated v1.7.5-fullspeed: per-tier OC +2/+2/+3Hz headroom (native 1286M + 132@1436.8M/~134Hz + 144@1564.8M/~146Hz + 165@1801.6M/~168Hz) + ULPS+Clamp cross-1.5G PHY re-init (%u modes)\n",
+            new_count);
+#endif
     return 0;
 }
 

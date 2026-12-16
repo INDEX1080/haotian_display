@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-import json, os, shutil, subprocess, zipfile
+import argparse, json, os, shutil, subprocess, zipfile
 import xml.etree.ElementTree as ET
+
+parser = argparse.ArgumentParser(description="Package haotian_display_oc KernelSU module")
+parser.add_argument("--profile", choices=["fullspeed", "unified"], default="fullspeed")
+args = parser.parse_args()
+PROFILE = args.profile
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD_DIR = os.path.join(PROJECT_ROOT, "build")
 OVERLAY_DIR = os.path.join(PROJECT_ROOT, "overlay")
 DIST_DIR = os.path.join(PROJECT_ROOT, "dist")
-STAGE = os.path.join(BUILD_DIR, "haotian_display_oc_pkg")
-VERSION = "v1.1"
-VERSION_CODE = "110"
+STAGE = os.path.join(BUILD_DIR, f"haotian_display_oc_pkg_{PROFILE}")
+BASE_VER = "v1.2"
+VERSION = f"{BASE_VER}-{PROFILE}"
+VERSION_CODE = "120"
 AUTHOR = "GitHub:MoChara"
-UPDATE_JSON = "https://raw.githubusercontent.com/INDEX1080/haotian_display/main/update.json"
-ZIP_OUT = os.path.join(DIST_DIR, f"haotian_display_oc_{VERSION}.zip")
+UPDATE_JSON = f"https://raw.githubusercontent.com/INDEX1080/haotian_display/main/update_{PROFILE}.json"
+ZIP_OUT = os.path.join(DIST_DIR, f"haotian_display_oc_{BASE_VER}_{PROFILE}.zip")
 
 os.makedirs(DIST_DIR, exist_ok=True)
 if os.path.exists(STAGE):
@@ -30,9 +36,10 @@ shutil.copy2(os.path.join(BUILD_DIR, "haotian_disp_oc.ko"), os.path.join(STAGE, 
 shutil.copy2(os.path.join(BUILD_DIR, "haotian_ltpo_tierd"), os.path.join(STAGE, "bin/haotian_ltpo_tierd"))
 shutil.copy2(os.path.join(BUILD_DIR, "haotian_ko_patcher"), os.path.join(STAGE, "bin/haotian_ko_patcher"))
 
-# Default modes: tier LTPO + auto touch report rate (<=144Hz -> 240Hz, 165Hz -> 300Hz)
+# Default modes: tier LTPO + auto touch report rate (<=144Hz -> 240Hz, 165Hz -> 300Hz) + profile tag
 open(os.path.join(STAGE, "state/ltpo_mode"), "w", encoding="utf-8").write("tier\n")
 open(os.path.join(STAGE, "state/touch_mode"), "w", encoding="utf-8").write("auto\n")
+open(os.path.join(STAGE, "state/oc_profile"), "w", encoding="utf-8").write(f"{PROFILE}\n")
 
 # 2. Patch haotian.xml (add 165, 144, 132, 90 to fpsList, keep smart_fps_value=120 & defaultFps=60)
 haotian_xml = open(os.path.join(OVERLAY_DIR, "haotian.xml"), "r", encoding="utf-8").read()
@@ -97,9 +104,14 @@ json.loads(patched_dyn)
 open(os.path.join(STAGE, "odm/etc/touch/dynamicrate.json"), "w", encoding="utf-8").write(patched_dyn)
 
 # 6. module.prop
-BASE_DESC = "KO 挂载方案解锁 132/144/165Hz（同机型多内核自动适配、全档位 1:1 真满血 60/90/120/132/144/165Hz + PLL 关断窗口 SM8750 PHY v7.2 实时重校准、零轮询分档 LTPO、132/165Hz VSync 校准、触控 240/300Hz 联动、不刷 dtbo）"
+if PROFILE == "unified":
+    MOD_NAME = "Xiaomi 15 Pro 132/144/165Hz Display OC (Unified Zero-Stripe)"
+    BASE_DESC = "KO 挂载方案解锁 132/144/165Hz（统一高频零灰条版：60/90/120/132/144Hz 及全原生 LTPO 共用 1564.8M 满血 ~146Hz 且锁屏/AOD/日用 0 换频 0 灰条，165Hz 独立 1801.6M ~168Hz；代价为原生 120/60Hz 约 107/50Hz；同机型多内核自动适配、触控 240/300Hz 联动、不刷 dtbo）"
+else:
+    MOD_NAME = "Xiaomi 15 Pro 132/144/165Hz Display OC (Full-Speed Per-Tier)"
+    BASE_DESC = "KO 挂载方案解锁 132/144/165Hz（分档满血版：原生 60/90/120Hz 保持 1286M 真满血 + 超频 132/144/165Hz 预留 +2/+2/+3Hz 余量 134/146/168Hz + ULPS/Clamp 跨 1.5G PHY 实时重校准、同机型多内核自动适配、触控 240/300Hz 联动、不刷 dtbo）"
 module_prop = f"""id=haotian_display_oc
-name=Xiaomi 15 Pro 132/144/165Hz Display OC (Multi-Kernel)
+name={MOD_NAME}
 version={VERSION}
 versionCode={VERSION_CODE}
 author={AUTHOR}
@@ -131,6 +143,7 @@ chmod 0755 "$MODPATH/bin/haotian_ko_patcher" "$MODPATH/bin/haotian_ltpo_tierd" \
 mkdir -p "$MODPATH/state"
 [ -f "$MODPATH/state/ltpo_mode" ] || echo "tier" > "$MODPATH/state/ltpo_mode"
 [ -f "$MODPATH/state/touch_mode" ] || echo "auto" > "$MODPATH/state/touch_mode"
+echo "__PROFILE__" > "$MODPATH/state/oc_profile"
 
 KVER="$(uname -r)"
 MSM_DRM="/vendor_dlkm/lib/modules/msm_drm.ko"
@@ -152,7 +165,7 @@ else
         ui_print "  $line"
     done
 fi
-""".replace("__VERSION__", VERSION)
+""".replace("__VERSION__", VERSION).replace("__PROFILE__", PROFILE)
 open(os.path.join(STAGE, "customize.sh"), "w", encoding="utf-8").write(customize_sh)
 
 # 8. post-fs-data.sh (multi-kernel auto-patch + odm dynamicrate bind-mount + health guard)
@@ -169,6 +182,7 @@ BASE_DESC="__BASE_DESC__"
 mkdir -p "$STATE_DIR"
 [ -f "$STATE_DIR/ltpo_mode" ] || echo "tier" > "$STATE_DIR/ltpo_mode"
 [ -f "$STATE_DIR/touch_mode" ] || echo "auto" > "$STATE_DIR/touch_mode"
+echo "__PROFILE__" > "$STATE_DIR/oc_profile"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo boot)] $*" >> "$LOG_FILE"
@@ -327,7 +341,7 @@ else
 fi
 
 exit 0
-""".replace("__BASE_DESC__", BASE_DESC)
+""".replace("__BASE_DESC__", BASE_DESC).replace("__PROFILE__", PROFILE)
 open(os.path.join(STAGE, "post-fs-data.sh"), "w", encoding="utf-8").write(post_fs_data)
 
 # 9. service.sh (health check + start zero-poll per-tier LTPO & touch daemon)
@@ -426,6 +440,7 @@ notify_daemon() {
 
 show_status() {
     echo "=== Xiaomi 15 Pro Display OC __VERSION__ (by GitHub:MoChara) 状态 ==="
+    echo "时钟架构类型: $(cat "$STATE_DIR/oc_profile" 2>/dev/null || echo __PROFILE__)"
     echo "内核版本: $(uname -r)"
     echo "适配指纹: $(cat "$STATE_DIR/patched.fp" 2>/dev/null || echo 未缓存)"
     if lsmod 2>/dev/null | grep -q "^haotian_disp_oc "; then
@@ -538,7 +553,7 @@ case "${1:-status}" in
         exit 1
         ;;
 esac
-""".replace("__BASE_DESC__", BASE_DESC).replace("__VERSION__", VERSION)
+""".replace("__BASE_DESC__", BASE_DESC).replace("__VERSION__", VERSION).replace("__PROFILE__", PROFILE)
 open(os.path.join(STAGE, "oc_ctl.sh"), "w", encoding="utf-8").write(oc_ctl)
 
 # 11. action.sh
