@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-import argparse, json, os, shutil, subprocess, zipfile
+import json, os, shutil, subprocess, zipfile
 import xml.etree.ElementTree as ET
-
-parser = argparse.ArgumentParser(description="Package haotian_display_oc KernelSU module")
-parser.add_argument("--profile", choices=["fullspeed", "unified"], default="fullspeed")
-args = parser.parse_args()
-PROFILE = args.profile
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD_DIR = os.path.join(PROJECT_ROOT, "build")
 OVERLAY_DIR = os.path.join(PROJECT_ROOT, "overlay")
 DIST_DIR = os.path.join(PROJECT_ROOT, "dist")
-STAGE = os.path.join(BUILD_DIR, f"haotian_display_oc_pkg_{PROFILE}")
-BASE_VER = "v1.2"
-VERSION = f"{BASE_VER}-{PROFILE}"
+STAGE = os.path.join(BUILD_DIR, "haotian_display_oc_pkg")
+VERSION = "v1.2"
 VERSION_CODE = "120"
 AUTHOR = "GitHub:MoChara"
-UPDATE_JSON = f"https://raw.githubusercontent.com/INDEX1080/haotian_display/main/update_{PROFILE}.json"
-ZIP_OUT = os.path.join(DIST_DIR, f"haotian_display_oc_{BASE_VER}_{PROFILE}.zip")
+UPDATE_JSON = "https://raw.githubusercontent.com/INDEX1080/haotian_display/main/update.json"
+ZIP_OUT = os.path.join(DIST_DIR, f"haotian_display_oc_{VERSION}.zip")
 
 os.makedirs(DIST_DIR, exist_ok=True)
 if os.path.exists(STAGE):
@@ -36,21 +30,27 @@ shutil.copy2(os.path.join(BUILD_DIR, "haotian_disp_oc.ko"), os.path.join(STAGE, 
 shutil.copy2(os.path.join(BUILD_DIR, "haotian_ltpo_tierd"), os.path.join(STAGE, "bin/haotian_ltpo_tierd"))
 shutil.copy2(os.path.join(BUILD_DIR, "haotian_ko_patcher"), os.path.join(STAGE, "bin/haotian_ko_patcher"))
 
-# Default modes: tier LTPO + auto touch report rate (<=144Hz -> 240Hz, 165Hz -> 300Hz) + profile tag
+# Default states: tier LTPO + auto touch (<=144Hz -> 240Hz, >=165Hz -> 300Hz) + HyperOS tp-idle suppression ON + KO tuning defaults
 open(os.path.join(STAGE, "state/ltpo_mode"), "w", encoding="utf-8").write("tier\n")
 open(os.path.join(STAGE, "state/touch_mode"), "w", encoding="utf-8").write("auto\n")
-open(os.path.join(STAGE, "state/oc_profile"), "w", encoding="utf-8").write(f"{PROFILE}\n")
+open(os.path.join(STAGE, "state/mi_tp_idle_off"), "w", encoding="utf-8").write("1\n")
+open(os.path.join(STAGE, "state/oc_tuning.conf"), "w", encoding="utf-8").write(
+    "porch_scale=1\n"
+    "transfer_time_scale=1\n"
+    "recalc_min_dsi_clk=1\n"
+    "phy_timing_scale=1\n"
+)
 
-# 2. Patch haotian.xml (add 165, 144, 132, 90 to fpsList, keep smart_fps_value=120 & defaultFps=60)
+# 2. Patch haotian.xml (add 185, 165, 144, 90 to fpsList, keep smart_fps_value=120 & defaultFps=60)
 haotian_xml = open(os.path.join(OVERLAY_DIR, "haotian.xml"), "r", encoding="utf-8").read()
 old_fps = """    <integer-array name="fpsList">
         <item>120</item>
         <item>60</item>
     </integer-array>"""
 new_fps = """    <integer-array name="fpsList">
+        <item>185</item>
         <item>165</item>
         <item>144</item>
-        <item>132</item>
         <item>120</item>
         <item>90</item>
         <item>60</item>
@@ -60,41 +60,38 @@ patched_haotian = haotian_xml.replace(old_fps, new_fps, 1)
 ET.fromstring(patched_haotian)
 open(os.path.join(STAGE, "system/product/etc/device_features/haotian.xml"), "w", encoding="utf-8").write(patched_haotian)
 
-# 3. Patch thermallevel_to_fps.xml (level 1-2: 144 -> 165, keep levels 3-10 intact)
+# 3. Patch thermallevel_to_fps.xml (level 1-2: 144 -> 185, keep levels 3-10 intact)
 therm_xml = open(os.path.join(OVERLAY_DIR, "thermallevel_to_fps.xml"), "r", encoding="utf-8").read()
-patched_therm = therm_xml.replace('<ThermalLevelMap level="1" fps="144"/>', '<ThermalLevelMap level="1" fps="165"/>', 1)
-patched_therm = patched_therm.replace('<ThermalLevelMap level="2" fps="144"/>', '<ThermalLevelMap level="2" fps="165"/>', 1)
-assert 'fps="165"' in patched_therm
+patched_therm = therm_xml.replace('<ThermalLevelMap level="1" fps="144"/>', '<ThermalLevelMap level="1" fps="185"/>', 1)
+patched_therm = patched_therm.replace('<ThermalLevelMap level="2" fps="144"/>', '<ThermalLevelMap level="2" fps="185"/>', 1)
+assert 'fps="185"' in patched_therm
 ET.fromstring(patched_therm)
 open(os.path.join(STAGE, "system/vendor/etc/display/thermallevel_to_fps.xml"), "w", encoding="utf-8").write(patched_therm)
 
-# 4. Patch advanced_sf_offsets.xml: add calibrated 132Hz & 165Hz VSync phase durations
-#    Eliminates 165Hz fallback to 60Hz defaults (+1ms/+1ms wakeup collision & HWC/GPU missed frames)
+# 4. Patch advanced_sf_offsets.xml: add calibrated 165Hz & 185Hz VSync phase durations
 sf_off_xml = open(os.path.join(OVERLAY_DIR, "advanced_sf_offsets.xml"), "r", encoding="utf-8").read()
 old_v4_144 = '            <FpsOffsetMap fps="144" SfDurationPercentage="149" AppDuration="10333333"/>'
 new_v4_144 = (
-    '            <FpsOffsetMap fps="132" SfDurationPercentage="136" AppDuration="11500000"/>\n'
     '            <FpsOffsetMap fps="144" SfDurationPercentage="149" AppDuration="10333333"/>\n'
-    '            <FpsOffsetMap fps="165" SfDurationPercentage="149" AppDuration="9000000"/>'
+    '            <FpsOffsetMap fps="165" SfDurationPercentage="149" AppDuration="9000000"/>\n'
+    '            <FpsOffsetMap fps="185" SfDurationPercentage="149" AppDuration="8000000"/>'
 )
 assert sf_off_xml.count(old_v4_144) >= 3, "Expected 144Hz entries in advanced_sf_offsets.xml!"
 patched_sf_off = sf_off_xml.replace(old_v4_144, new_v4_144)
-# Also add 132/165 to Device versions 1-3 for completeness
 for old_line, pct in [
     ('            <FpsOffsetMap fps="144" SfDurationPercentage="140"/>', "140"),
     ('            <FpsOffsetMap fps="144" SfDurationPercentage="157"/>', "149"),
 ]:
     rep = (
-        '            <FpsOffsetMap fps="132" SfDurationPercentage="136" AppDuration="11500000"/>\n'
         f'{old_line}\n'
-        f'            <FpsOffsetMap fps="165" SfDurationPercentage="{pct}" AppDuration="9000000"/>'
+        f'            <FpsOffsetMap fps="165" SfDurationPercentage="{pct}" AppDuration="9000000"/>\n'
+        f'            <FpsOffsetMap fps="185" SfDurationPercentage="{pct}" AppDuration="8000000"/>'
     )
     patched_sf_off = patched_sf_off.replace(old_line, rep)
 ET.fromstring(patched_sf_off)
 open(os.path.join(STAGE, "system/vendor/etc/display/advanced_sf_offsets.xml"), "w", encoding="utf-8").write(patched_sf_off)
 
 # 5. Patch /odm/etc/touch/dynamicrate.json: disable 68/135Hz dynamic touch downscaling
-#    so touchfeature-service stops fighting our per-tier 240Hz/300Hz report rate
 dyn_raw = open(os.path.join(OVERLAY_DIR, "dynamicrate.json"), "r", encoding="utf-8").read()
 dyn_obj = json.loads(dyn_raw)
 dyn_obj["DynamicRate"]["DEFAULT"] = False
@@ -104,12 +101,8 @@ json.loads(patched_dyn)
 open(os.path.join(STAGE, "odm/etc/touch/dynamicrate.json"), "w", encoding="utf-8").write(patched_dyn)
 
 # 6. module.prop
-if PROFILE == "unified":
-    MOD_NAME = "Xiaomi 15 Pro 132/144/165Hz Display OC (Unified Zero-Stripe)"
-    BASE_DESC = "KO 挂载方案解锁 132/144/165Hz（统一高频零灰条版：60/90/120/132/144Hz 及全原生 LTPO 共用 1564.8M 满血 ~146Hz 且锁屏/AOD/日用 0 换频 0 灰条，165Hz 独立 1801.6M ~168Hz；代价为原生 120/60Hz 约 107/50Hz；同机型多内核自动适配、触控 240/300Hz 联动、不刷 dtbo）"
-else:
-    MOD_NAME = "Xiaomi 15 Pro 132/144/165Hz Display OC (Full-Speed Per-Tier)"
-    BASE_DESC = "KO 挂载方案解锁 132/144/165Hz（分档满血版：原生 60/90/120Hz 保持 1286M 真满血 + 超频 132/144/165Hz 预留 +2/+2/+3Hz 余量 134/146/168Hz + ULPS/Clamp 跨 1.5G PHY 实时重校准、同机型多内核自动适配、触控 240/300Hz 联动、不刷 dtbo）"
+MOD_NAME = "Xiaomi 15 Pro 144/165/185Hz Display OC"
+BASE_DESC = "KO 静态追加方案解锁 144/165/185Hz（完整保留 11 档原生 1286M 与 LTPO、逐档线性时钟、可配 Porch/传输窗口/最小DSI时钟/原厂D-PHY时序调校、SM8750 DSI PHY v7.2 1.500G bit_clk/校准寄存器实时同步彻底消除跨阈值灰条、HyperOS tp-idle 压制、多内核自动适配、触控 240/300Hz 联动、不刷 dtbo）"
 module_prop = f"""id=haotian_display_oc
 name={MOD_NAME}
 version={VERSION}
@@ -120,7 +113,7 @@ updateJson={UPDATE_JSON}
 """
 open(os.path.join(STAGE, "module.prop"), "w", encoding="utf-8").write(module_prop)
 
-# 7. customize.sh (device verification + install-time multi-kernel ABI pre-adaptation)
+# 7. customize.sh (device verification + preserve user state + install-time multi-kernel ABI pre-adaptation)
 customize_sh = r"""#!/system/bin/sh
 ui_print "- Xiaomi 15 Pro (haotian) Display OC __VERSION__ by GitHub:MoChara"
 
@@ -141,23 +134,44 @@ chmod 0755 "$MODPATH/bin/haotian_ko_patcher" "$MODPATH/bin/haotian_ltpo_tierd" \
            "$MODPATH/action.sh" "$MODPATH/uninstall.sh" 2>/dev/null || true
 
 mkdir -p "$MODPATH/state"
+OLD_STATE="/data/adb/modules/haotian_display_oc/state"
+for sf in ltpo_mode touch_mode mi_tp_idle_off oc_tuning.conf; do
+    if [ -f "$OLD_STATE/$sf" ]; then
+        cp -f "$OLD_STATE/$sf" "$MODPATH/state/$sf" 2>/dev/null || true
+    fi
+done
 [ -f "$MODPATH/state/ltpo_mode" ] || echo "tier" > "$MODPATH/state/ltpo_mode"
 [ -f "$MODPATH/state/touch_mode" ] || echo "auto" > "$MODPATH/state/touch_mode"
-echo "__PROFILE__" > "$MODPATH/state/oc_profile"
+[ -f "$MODPATH/state/mi_tp_idle_off" ] || echo "1" > "$MODPATH/state/mi_tp_idle_off"
+TCFG="$MODPATH/state/oc_tuning.conf"
+[ -f "$TCFG" ] || : > "$TCFG"
+for k in porch_scale transfer_time_scale recalc_min_dsi_clk phy_timing_scale; do
+    grep -q "^${k}=" "$TCFG" 2>/dev/null || echo "${k}=1" >> "$TCFG"
+done
+
+tuning_fp() {
+    p="$(grep -m1 '^porch_scale=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    t="$(grep -m1 '^transfer_time_scale=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    m="$(grep -m1 '^recalc_min_dsi_clk=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    y="$(grep -m1 '^phy_timing_scale=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    printf 'p=%s,t=%s,m=%s,y=%s' "${p:-1}" "${t:-1}" "${m:-1}" "${y:-1}"
+}
 
 KVER="$(uname -r)"
 MSM_DRM="/vendor_dlkm/lib/modules/msm_drm.ko"
 [ -f "$MSM_DRM" ] || MSM_DRM="/vendor/lib/modules/msm_drm.ko"
-KFP="${KVER}|$(stat -c '%s:%Y' "$MSM_DRM" 2>/dev/null || echo none)|$(stat -c '%s:%Y' "$MODPATH/ko/haotian_disp_oc.ko" 2>/dev/null || echo 0)"
+TF="$(tuning_fp "$TCFG")"
+KFP="${KVER}|$(stat -c '%s:%Y' "$MSM_DRM" 2>/dev/null || echo none)|$(stat -c '%s:%Y' "$MODPATH/ko/haotian_disp_oc.ko" 2>/dev/null || echo 0)|${TF}"
 
-ui_print "- 正在为当前内核自动适配 KO ABI: $KVER"
-if PATCH_OUT=$("$MODPATH/bin/haotian_ko_patcher" "$MODPATH/ko/haotian_disp_oc.ko" "$MODPATH/state/haotian_disp_oc_patched.ko" 2>&1); then
+ui_print "- 正在为当前内核自动适配 KO ABI: $KVER ($TF)"
+if PATCH_OUT=$("$MODPATH/bin/haotian_ko_patcher" "$MODPATH/ko/haotian_disp_oc.ko" "$MODPATH/state/haotian_disp_oc_patched.ko" "$TCFG" 2>&1); then
     echo "$KFP" > "$MODPATH/state/patched.fp"
+    echo "$TF" > "$MODPATH/state/patched_tuning"
     echo "$PATCH_OUT" > "$MODPATH/state/patcher.log"
     echo "$PATCH_OUT" | while IFS= read -r line; do
         ui_print "  $line"
     done
-    ui_print "- 多内核适配成功，重启后自动生效（后续更换内核亦会在开机时自动重新适配）。"
+    ui_print "- 多内核适配成功，重启后自动生效（后续更换内核或修改调校参数均会在开机时自动重新适配）。"
 else
     echo "$PATCH_OUT" > "$MODPATH/state/patcher.log"
     ui_print "! 当前内核/驱动预适配未通过，开机时将再次尝试或安全跳过："
@@ -165,16 +179,17 @@ else
         ui_print "  $line"
     done
 fi
-""".replace("__VERSION__", VERSION).replace("__PROFILE__", PROFILE)
+""".replace("__VERSION__", VERSION)
 open(os.path.join(STAGE, "customize.sh"), "w", encoding="utf-8").write(customize_sh)
 
-# 8. post-fs-data.sh (multi-kernel auto-patch + odm dynamicrate bind-mount + health guard)
+# 8. post-fs-data.sh (multi-kernel auto-patch + HyperOS tp-idle suppression + bind-mount fallback + health guard)
 post_fs_data = r"""#!/system/bin/sh
 MODDIR="${0%/*}"
 STATE_DIR="$MODDIR/state"
 KO_ORIG="$MODDIR/ko/haotian_disp_oc.ko"
 KO_PATCHED="$STATE_DIR/haotian_disp_oc_patched.ko"
 PATCHER="$MODDIR/bin/haotian_ko_patcher"
+TCFG="$STATE_DIR/oc_tuning.conf"
 LOG_FILE="$STATE_DIR/boot.log"
 PROP_FILE="$MODDIR/module.prop"
 BASE_DESC="__BASE_DESC__"
@@ -182,7 +197,19 @@ BASE_DESC="__BASE_DESC__"
 mkdir -p "$STATE_DIR"
 [ -f "$STATE_DIR/ltpo_mode" ] || echo "tier" > "$STATE_DIR/ltpo_mode"
 [ -f "$STATE_DIR/touch_mode" ] || echo "auto" > "$STATE_DIR/touch_mode"
-echo "__PROFILE__" > "$STATE_DIR/oc_profile"
+[ -f "$STATE_DIR/mi_tp_idle_off" ] || echo "1" > "$STATE_DIR/mi_tp_idle_off"
+[ -f "$TCFG" ] || : > "$TCFG"
+for k in porch_scale transfer_time_scale recalc_min_dsi_clk phy_timing_scale; do
+    grep -q "^${k}=" "$TCFG" 2>/dev/null || echo "${k}=1" >> "$TCFG"
+done
+
+tuning_fp() {
+    p="$(grep -m1 '^porch_scale=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    t="$(grep -m1 '^transfer_time_scale=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    m="$(grep -m1 '^recalc_min_dsi_clk=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    y="$(grep -m1 '^phy_timing_scale=' "$1" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    printf 'p=%s,t=%s,m=%s,y=%s' "${p:-1}" "${t:-1}" "${m:-1}" "${y:-1}"
+}
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo boot)] $*" >> "$LOG_FILE"
@@ -192,6 +219,36 @@ log() {
 set_desc() {
     sed -i "s#^description=.*#description=${BASE_DESC} [$1]#" "$PROP_FILE" 2>/dev/null
     sync
+}
+
+find_resetprop() {
+    for rp in /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /data/adb/magisk/resetprop "$(command -v resetprop 2>/dev/null)"; do
+        if [ -n "$rp" ] && [ -x "$rp" ]; then
+            printf '%s' "$rp"
+            return 0
+        fi
+    done
+    return 1
+}
+
+apply_mi_tp_idle_off() {
+    [ "$(tr -d ' \r\n' < "$STATE_DIR/mi_tp_idle_off" 2>/dev/null)" = "1" ] || return 0
+    RP="$(find_resetprop)" || {
+        log "mi_tp_idle_off: resetprop not found, skipped."
+        return 0
+    }
+    BK="$STATE_DIR/mi_tp_idle_backup"
+    PROPS="ro.surface_flinger.use_content_detection_for_refresh_rate ro.vendor.display.touch.idle.enable ro.vendor.mi_sf.enable_tp_idle_automode ro.vendor.display.uiservice_tpidle.enable ro.vendor.mi_sf.dynamic_skip_override_refresh_rate"
+    if [ ! -f "$BK" ]; then
+        : > "$BK"
+        for k in $PROPS; do
+            printf '%s=%s\n' "$k" "$(getprop "$k" 2>/dev/null)" >> "$BK"
+        done
+    fi
+    for k in $PROPS; do
+        "$RP" -n "$k" false 2>/dev/null || true
+    done
+    log "Applied HyperOS tp-idle suppression (5 non-persistent resetprops)."
 }
 
 bind_overlay_if_needed() {
@@ -219,7 +276,7 @@ if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 65
 fi
 
 KVER="$(uname -r)"
-log "=== post-fs-data start (uname=$KVER) ==="
+log "=== post-fs-data start (__VERSION__, uname=$KVER) ==="
 
 if [ -f "$STATE_DIR/disabled" ]; then
     log "Disabled by user (state/disabled exists), skipping KO load."
@@ -236,25 +293,28 @@ if [ -f "$STATE_DIR/boot_pending" ]; then
     exit 0
 fi
 
-# Self-contained bind-mount fallback for XML overlays (protects against disabled/safe-mode metamodule e.g. nomount)
+# Suppress HyperOS unsolicited 110ms tp-idle auto-drop (non-persistent; disables cleanly on reboot)
+apply_mi_tp_idle_off
+
+# Self-contained bind-mount fallback for XML overlays
 bind_overlay_if_needed \
     "$MODDIR/product/etc/device_features/haotian.xml" \
     "$MODDIR/system/product/etc/device_features/haotian.xml" \
     "/product/etc/device_features/haotian.xml" \
     "u:object_r:system_file:s0" \
-    "<item>165</item>"
+    "<item>185</item>"
 bind_overlay_if_needed \
     "$MODDIR/vendor/etc/display/advanced_sf_offsets.xml" \
     "$MODDIR/system/vendor/etc/display/advanced_sf_offsets.xml" \
     "/vendor/etc/display/advanced_sf_offsets.xml" \
     "u:object_r:vendor_configs_file:s0" \
-    'fps="165"'
+    'fps="185"'
 bind_overlay_if_needed \
     "$MODDIR/vendor/etc/display/thermallevel_to_fps.xml" \
     "$MODDIR/system/vendor/etc/display/thermallevel_to_fps.xml" \
     "/vendor/etc/display/thermallevel_to_fps.xml" \
     "u:object_r:vendor_configs_file:s0" \
-    'fps="165"'
+    'fps="185"'
 
 # Ensure /odm/etc/touch/dynamicrate.json disables 68/135Hz downscaling before touchfeature-service starts
 TOUCH_MODE="$(cat "$STATE_DIR/touch_mode" 2>/dev/null || echo auto)"
@@ -297,19 +357,21 @@ if [ ! -f "$KO_ORIG" ]; then
     exit 0
 fi
 
-# Auto-adapt KO ABI whenever kernel version or msm_drm.ko changes
+# Auto-adapt KO ABI & tuning whenever kernel, msm_drm.ko, KO binary, or oc_tuning.conf changes
 MSM_DRM="/vendor_dlkm/lib/modules/msm_drm.ko"
 [ -f "$MSM_DRM" ] || MSM_DRM="/vendor/lib/modules/msm_drm.ko"
-KFP="${KVER}|$(stat -c '%s:%Y' "$MSM_DRM" 2>/dev/null || echo none)|$(stat -c '%s:%Y' "$KO_ORIG" 2>/dev/null || echo 0)"
+TF="$(tuning_fp "$TCFG")"
+KFP="${KVER}|$(stat -c '%s:%Y' "$MSM_DRM" 2>/dev/null || echo none)|$(stat -c '%s:%Y' "$KO_ORIG" 2>/dev/null || echo 0)|${TF}"
 OLD_FP="$(cat "$STATE_DIR/patched.fp" 2>/dev/null || echo '')"
 
 KO_TO_LOAD="$KO_PATCHED"
 if [ "$KFP" != "$OLD_FP" ] || [ ! -f "$KO_PATCHED" ]; then
-    log "Kernel/driver changed ($OLD_FP -> $KFP), running haotian_ko_patcher..."
-    if [ -x "$PATCHER" ] && PATCH_OUT=$("$PATCHER" "$KO_ORIG" "$KO_PATCHED" 2>&1); then
+    log "Kernel/driver/tuning changed ($OLD_FP -> $KFP), running haotian_ko_patcher..."
+    if [ -x "$PATCHER" ] && PATCH_OUT=$("$PATCHER" "$KO_ORIG" "$KO_PATCHED" "$TCFG" 2>&1); then
         echo "$KFP" > "$STATE_DIR/patched.fp"
+        echo "$TF" > "$STATE_DIR/patched_tuning"
         echo "$PATCH_OUT" > "$STATE_DIR/patcher.log"
-        log "haotian_ko_patcher succeeded for $KVER"
+        log "haotian_ko_patcher succeeded for $KVER ($TF)"
     else
         echo "$PATCH_OUT" > "$STATE_DIR/patcher.log"
         log "ERROR: haotian_ko_patcher failed: $PATCH_OUT"
@@ -318,7 +380,7 @@ if [ "$KFP" != "$OLD_FP" ] || [ ! -f "$KO_PATCHED" ]; then
         exit 0
     fi
 else
-    log "Using cached adapted KO for $KVER"
+    log "Using cached adapted KO for $KVER ($TF)"
 fi
 
 echo "1" > "$STATE_DIR/boot_pending"
@@ -326,11 +388,13 @@ sync
 
 LOAD_OUT=""
 if LOAD_OUT=$(insmod "$KO_TO_LOAD" 2>&1); then
-    log "insmod succeeded ($KO_TO_LOAD)."
+    log "insmod succeeded ($KO_TO_LOAD, $TF)."
+    echo "$TF" > "$STATE_DIR/live_tuning"
     echo "loaded_pending_health" > "$STATE_DIR/status"
     set_desc "KO已加载(等待健康检查)"
 elif command -v ksud >/dev/null 2>&1 && LOAD_OUT=$(ksud insmod "$KO_TO_LOAD" 2>&1); then
-    log "ksud insmod succeeded ($KO_TO_LOAD)."
+    log "ksud insmod succeeded ($KO_TO_LOAD, $TF)."
+    echo "$TF" > "$STATE_DIR/live_tuning"
     echo "loaded_pending_health" > "$STATE_DIR/status"
     set_desc "KO已加载(等待健康检查)"
 else
@@ -341,10 +405,10 @@ else
 fi
 
 exit 0
-""".replace("__BASE_DESC__", BASE_DESC).replace("__PROFILE__", PROFILE)
+""".replace("__BASE_DESC__", BASE_DESC).replace("__VERSION__", VERSION)
 open(os.path.join(STAGE, "post-fs-data.sh"), "w", encoding="utf-8").write(post_fs_data)
 
-# 9. service.sh (health check + start zero-poll per-tier LTPO & touch daemon)
+# 9. service.sh (health check + record live_tuning + start zero-poll per-tier LTPO & touch daemon)
 service_sh = r"""#!/system/bin/sh
 MODDIR="${0%/*}"
 STATE_DIR="$MODDIR/state"
@@ -357,6 +421,7 @@ BASE_DESC="__BASE_DESC__"
 mkdir -p "$STATE_DIR"
 [ -f "$STATE_DIR/ltpo_mode" ] || echo "tier" > "$STATE_DIR/ltpo_mode"
 [ -f "$STATE_DIR/touch_mode" ] || echo "auto" > "$STATE_DIR/touch_mode"
+[ -f "$STATE_DIR/mi_tp_idle_off" ] || echo "1" > "$STATE_DIR/mi_tp_idle_off"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo svc)] $*" >> "$LOG_FILE"
@@ -387,7 +452,15 @@ if lsmod 2>/dev/null | grep -q "^haotian_disp_oc "; then
         rm -f "$STATE_DIR/boot_pending"
         echo "running" > "$STATE_DIR/status"
         echo "$RATES" > "$STATE_DIR/supported_rates"
-        log "Health check PASSED (sf_pid=$SF_PID, rates=$RATES). Cleared boot_pending."
+
+        DM_CFG="$(dmesg 2>/dev/null | grep '\[haotian_disp_oc\] activated' | tail -n 1 | sed -n 's/.*cfg=(porch=\([01]\) tt=\([01]\) minclk=\([01]\) phy=\([01]\)).*/p=\1,t=\2,m=\3,y=\4/p')"
+        if [ -n "$DM_CFG" ]; then
+            echo "$DM_CFG" > "$STATE_DIR/live_tuning"
+        elif [ ! -f "$STATE_DIR/live_tuning" ] && [ -f "$STATE_DIR/patched_tuning" ]; then
+            cp -f "$STATE_DIR/patched_tuning" "$STATE_DIR/live_tuning" 2>/dev/null || true
+        fi
+
+        log "Health check PASSED (sf_pid=$SF_PID, live_tuning=$(cat "$STATE_DIR/live_tuning" 2>/dev/null), rates=$RATES). Cleared boot_pending."
 
         if [ -x "$DAEMON" ]; then
             for p in $(pidof haotian_ltpo_tierd 2>/dev/null); do
@@ -400,7 +473,8 @@ if lsmod 2>/dev/null | grep -q "^haotian_disp_oc "; then
 
         LTPO_MODE="$(cat "$STATE_DIR/ltpo_mode" 2>/dev/null || echo tier)"
         TOUCH_MODE="$(cat "$STATE_DIR/touch_mode" 2>/dev/null || echo auto)"
-        set_desc "运行中 | LTPO:${LTPO_MODE} | Touch:${TOUCH_MODE} | 165/144/132/120/90/60Hz"
+        TP_OFF="$(tr -d ' \r\n' < "$STATE_DIR/mi_tp_idle_off" 2>/dev/null || echo 1)"
+        set_desc "运行中 | LTPO:${LTPO_MODE} | Touch:${TOUCH_MODE} | tpIdleOff:${TP_OFF} | 185/165/144/120/90/60Hz"
     else
         log "WARNING: surfaceflinger not running; keeping boot_pending armed."
     fi
@@ -420,9 +494,32 @@ STATE_DIR="$MODDIR/state"
 PROP_FILE="$MODDIR/module.prop"
 DAEMON="$MODDIR/bin/haotian_ltpo_tierd"
 PATCHER="$MODDIR/bin/haotian_ko_patcher"
+TCFG="$STATE_DIR/oc_tuning.conf"
 BASE_DESC="__BASE_DESC__"
 
 mkdir -p "$STATE_DIR"
+
+ensure_tuning_conf() {
+    [ -f "$TCFG" ] || : > "$TCFG"
+    for k in porch_scale transfer_time_scale recalc_min_dsi_clk phy_timing_scale; do
+        grep -q "^${k}=" "$TCFG" 2>/dev/null || echo "${k}=1" >> "$TCFG"
+    done
+}
+
+get_cfg_val() {
+    ensure_tuning_conf
+    v="$(grep -m1 "^${1}=" "$TCFG" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')"
+    [ "$v" = "0" ] && echo "0" || echo "1"
+}
+
+tuning_fp() {
+    ensure_tuning_conf
+    printf 'p=%s,t=%s,m=%s,y=%s' \
+        "$(get_cfg_val porch_scale)" \
+        "$(get_cfg_val transfer_time_scale)" \
+        "$(get_cfg_val recalc_min_dsi_clk)" \
+        "$(get_cfg_val phy_timing_scale)"
+}
 
 set_desc() {
     sed -i "s#^description=.*#description=${BASE_DESC} [$1]#" "$PROP_FILE" 2>/dev/null
@@ -438,9 +535,139 @@ notify_daemon() {
     [ -x "$DAEMON" ] && "$DAEMON" "$STATE_DIR" --once
 }
 
+do_repatch() {
+    ensure_tuning_conf
+    MSM_DRM="/vendor_dlkm/lib/modules/msm_drm.ko"
+    [ -f "$MSM_DRM" ] || MSM_DRM="/vendor/lib/modules/msm_drm.ko"
+    TF="$(tuning_fp)"
+    KFP="$(uname -r)|$(stat -c '%s:%Y' "$MSM_DRM" 2>/dev/null || echo none)|$(stat -c '%s:%Y' "$MODDIR/ko/haotian_disp_oc.ko" 2>/dev/null || echo 0)|${TF}"
+    if "$PATCHER" "$MODDIR/ko/haotian_disp_oc.ko" "$STATE_DIR/haotian_disp_oc_patched.ko" "$TCFG"; then
+        echo "$KFP" > "$STATE_DIR/patched.fp"
+        echo "$TF" > "$STATE_DIR/patched_tuning"
+        return 0
+    fi
+    return 1
+}
+
+read_live_tuning() {
+    if lsmod 2>/dev/null | grep -q "^haotian_disp_oc "; then
+        DM_CFG="$(dmesg 2>/dev/null | grep '\[haotian_disp_oc\] activated' | tail -n 1 | sed -n 's/.*cfg=(porch=\([01]\) tt=\([01]\) minclk=\([01]\) phy=\([01]\)).*/p=\1,t=\2,m=\3,y=\4/p')"
+        if [ -n "$DM_CFG" ]; then
+            printf '%s' "$DM_CFG"
+            return 0
+        fi
+        if [ -f "$STATE_DIR/live_tuning" ]; then
+            tr -d ' \r\n' < "$STATE_DIR/live_tuning" 2>/dev/null
+            return 0
+        fi
+        printf 'p=1,t=1,m=1,y=1'
+        return 0
+    fi
+    printf ''
+}
+
+emit_tuning_get() {
+    ensure_tuning_conf
+    KO_LOADED=0
+    lsmod 2>/dev/null | grep -q "^haotian_disp_oc " && KO_LOADED=1
+
+    CFG_TP_IDLE="$(tr -d ' \r\n' < "$STATE_DIR/mi_tp_idle_off" 2>/dev/null || echo 1)"
+    [ "$CFG_TP_IDLE" = "0" ] || CFG_TP_IDLE=1
+    TP_PROP="$(getprop ro.vendor.display.touch.idle.enable 2>/dev/null | tr -d ' \r\n')"
+    LIVE_TP_IDLE=0
+    [ "$TP_PROP" = "false" ] && LIVE_TP_IDLE=1
+
+    CFG_PORCH="$(get_cfg_val porch_scale)"
+    CFG_TT="$(get_cfg_val transfer_time_scale)"
+    CFG_MINCLK="$(get_cfg_val recalc_min_dsi_clk)"
+    CFG_PHY="$(get_cfg_val phy_timing_scale)"
+    CFG_TF="p=${CFG_PORCH},t=${CFG_TT},m=${CFG_MINCLK},y=${CFG_PHY}"
+
+    LIVE_PORCH=-1
+    LIVE_TT=-1
+    LIVE_MINCLK=-1
+    LIVE_PHY=-1
+    LIVE_TF="$(read_live_tuning)"
+    if [ "$KO_LOADED" = "1" ] && [ -n "$LIVE_TF" ]; then
+        LIVE_PORCH="$(printf '%s' "$LIVE_TF" | sed -n 's/.*p=\([01]\).*/\1/p')"
+        LIVE_TT="$(printf '%s' "$LIVE_TF" | sed -n 's/.*t=\([01]\).*/\1/p')"
+        LIVE_MINCLK="$(printf '%s' "$LIVE_TF" | sed -n 's/.*m=\([01]\).*/\1/p')"
+        LIVE_PHY="$(printf '%s' "$LIVE_TF" | sed -n 's/.*y=\([01]\).*/\1/p')"
+        [ -n "$LIVE_PORCH" ] || LIVE_PORCH=1
+        [ -n "$LIVE_TT" ] || LIVE_TT=1
+        [ -n "$LIVE_MINCLK" ] || LIVE_MINCLK=1
+        [ -n "$LIVE_PHY" ] || LIVE_PHY=1
+    fi
+
+    NEED_REBOOT=0
+    if [ "$KO_LOADED" != "1" ]; then
+        NEED_REBOOT=1
+    elif [ "$CFG_TP_IDLE" != "$LIVE_TP_IDLE" ]; then
+        NEED_REBOOT=1
+    elif [ "p=${LIVE_PORCH},t=${LIVE_TT},m=${LIVE_MINCLK},y=${LIVE_PHY}" != "$CFG_TF" ]; then
+        NEED_REBOOT=1
+    fi
+
+    echo "OC_INSTALLED=1"
+    echo "OC_VERSION=__VERSION__"
+    echo "KO_LOADED=${KO_LOADED}"
+    echo "CFG_TP_IDLE=${CFG_TP_IDLE}"
+    echo "LIVE_TP_IDLE=${LIVE_TP_IDLE}"
+    echo "CFG_PORCH=${CFG_PORCH}"
+    echo "CFG_TT=${CFG_TT}"
+    echo "CFG_MINCLK=${CFG_MINCLK}"
+    echo "CFG_PHY=${CFG_PHY}"
+    echo "LIVE_PORCH=${LIVE_PORCH}"
+    echo "LIVE_TT=${LIVE_TT}"
+    echo "LIVE_MINCLK=${LIVE_MINCLK}"
+    echo "LIVE_PHY=${LIVE_PHY}"
+    echo "NEED_REBOOT=${NEED_REBOOT}"
+}
+
+set_tuning_key() {
+    key="$1"
+    val="$2"
+    case "$val" in
+        0|1) ;;
+        *)
+            echo "ERROR: invalid value '$val' (expected 0 or 1)" >&2
+            return 1
+            ;;
+    esac
+
+    case "$key" in
+        mi_tp_idle_off)
+            echo "$val" > "$STATE_DIR/mi_tp_idle_off"
+            sync
+            echo "OK mi_tp_idle_off=${val} NEED_REBOOT=1"
+            return 0
+            ;;
+        porch_scale|transfer_time_scale|recalc_min_dsi_clk|phy_timing_scale)
+            ensure_tuning_conf
+            awk -v k="$key" -v v="$val" '
+                BEGIN { found=0 }
+                $0 ~ ("^" k "=") { print k "=" v; found=1; next }
+                { print }
+                END { if (!found) print k "=" v }
+            ' "$TCFG" > "${TCFG}.tmp" && mv -f "${TCFG}.tmp" "$TCFG"
+            if do_repatch >/dev/null 2>&1; then
+                echo "OK ${key}=${val} REPATCH=1 NEED_REBOOT=1"
+                return 0
+            else
+                echo "ERROR: repatch failed after setting ${key}=${val}" >&2
+                return 1
+            fi
+            ;;
+        *)
+            echo "ERROR: unknown tuning key '$key'" >&2
+            return 1
+            ;;
+    esac
+}
+
 show_status() {
+    ensure_tuning_conf
     echo "=== Xiaomi 15 Pro Display OC __VERSION__ (by GitHub:MoChara) 状态 ==="
-    echo "时钟架构类型: $(cat "$STATE_DIR/oc_profile" 2>/dev/null || echo __PROFILE__)"
     echo "内核版本: $(uname -r)"
     echo "适配指纹: $(cat "$STATE_DIR/patched.fp" 2>/dev/null || echo 未缓存)"
     if lsmod 2>/dev/null | grep -q "^haotian_disp_oc "; then
@@ -463,15 +690,19 @@ show_status() {
     LTPO_ACT="$(cat "$STATE_DIR/ltpo_active" 2>/dev/null || echo unknown)"
     TOUCH_MODE="$(cat "$STATE_DIR/touch_mode" 2>/dev/null || echo auto)"
     TOUCH_ACT="$(cat "$STATE_DIR/touch_active" 2>/dev/null || echo unknown)"
+    TP_OFF="$(tr -d ' \r\n' < "$STATE_DIR/mi_tp_idle_off" 2>/dev/null || echo 1)"
     DPID="$(pidof haotian_ltpo_tierd 2>/dev/null | awk '{print $1}')"
     if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null; then
         DSTAT="运行中 (pid=$DPID)"
     else
         DSTAT="未运行"
     fi
-    echo "LTPO 分档策略: $LTPO_MODE (tier=超频档关 | hb=仅144/165关,132保LTPO | off=全局关 | on=全局原厂)"
+    LIVE_TF="$(read_live_tuning)"
+    echo "HyperOS tp-idle 压制: ${TP_OFF} (1=开机非持久压制5项tp-idle属性 | 0=原厂) | 实时 touch.idle=$(getprop ro.vendor.display.touch.idle.enable 2>/dev/null)"
+    echo "KO 底层调校(已保存): $(tuning_fp) | 运行中: ${LIVE_TF:-未加载}"
+    echo "LTPO 分档策略: $LTPO_MODE (tier=超频档144/165/185关 | off=全局关 | on=全局原厂)"
     echo "LTPO 守护进程: $DSTAT | 当前生效: $LTPO_ACT"
-    echo "触控采样策略: $TOUCH_MODE (auto=<=144Hz用240,165Hz用300 | 240 | 300 | stock) | 当前生效: $TOUCH_ACT"
+    echo "触控采样策略: $TOUCH_MODE (auto=<=144Hz用240,>=165Hz用300 | 240 | 300 | stock) | 当前生效: $TOUCH_ACT"
     echo "当前系统档位: is_smart_fps=$(settings get system is_smart_fps 2>/dev/null) miui_refresh_rate=$(settings get secure miui_refresh_rate 2>/dev/null) user_refresh_rate=$(settings get secure user_refresh_rate 2>/dev/null)"
     echo "当前物理刷新率: $(cat /sys/class/mi_display/disp-DSI-0/dynamic_fps 2>/dev/null) Hz"
     echo "当前 VSync: $(cat /sys/class/mi_display/disp-DSI-0/hw_vsync_info 2>/dev/null)"
@@ -484,16 +715,18 @@ case "${1:-status}" in
         show_status
         ;;
     repatch)
-        MSM_DRM="/vendor_dlkm/lib/modules/msm_drm.ko"
-        [ -f "$MSM_DRM" ] || MSM_DRM="/vendor/lib/modules/msm_drm.ko"
-        KFP="$(uname -r)|$(stat -c '%s:%Y' "$MSM_DRM" 2>/dev/null || echo none)|$(stat -c '%s:%Y' "$MODDIR/ko/haotian_disp_oc.ko" 2>/dev/null || echo 0)"
-        if "$PATCHER" "$MODDIR/ko/haotian_disp_oc.ko" "$STATE_DIR/haotian_disp_oc_patched.ko"; then
-            echo "$KFP" > "$STATE_DIR/patched.fp"
+        if do_repatch; then
             echo "重新适配完成，重启后生效。"
         else
             echo "重新适配失败！"
             exit 1
         fi
+        ;;
+    tuning-get)
+        emit_tuning_get
+        ;;
+    tuning-set)
+        set_tuning_key "$2" "$3"
         ;;
     disable)
         touch "$STATE_DIR/disabled"
@@ -508,15 +741,18 @@ case "${1:-status}" in
         set_desc "已启用(重启生效)"
         echo "已设置为【下次启动启用】（并已重置健康检查标记），重启后生效。"
         ;;
-    ltpo-tier)
+    tp-idle-off)
+        echo "1" > "$STATE_DIR/mi_tp_idle_off"
+        echo "已开启【HyperOS tp-idle 自动降频压制】（重启生效，非持久注入，关闭后重启即还原）。"
+        ;;
+    tp-idle-on)
+        echo "0" > "$STATE_DIR/mi_tp_idle_off"
+        echo "已关闭【HyperOS tp-idle 压制】，重启后恢复原厂触摸空闲自动降频属性。"
+        ;;
+    ltpo-tier|ltpo-hb)
         echo "tier" > "$STATE_DIR/ltpo_mode"
         notify_daemon
-        echo "已切换为【分档 LTPO 模式】：超频档位(132/144/165Hz)自动关闭 LTPO，原生档位(60/90/120Hz/智能)保持不变。"
-        ;;
-    ltpo-hb)
-        echo "hb" > "$STATE_DIR/ltpo_mode"
-        notify_daemon
-        echo "已切换为【省电高频段模式(hb)】：仅 144/165Hz 关闭 LTPO，132Hz 及原生 60/90/120Hz 均保留原厂 1Hz/10Hz LTPO。"
+        echo "已切换为【分档 LTPO 模式】：超频档位(144/165/185Hz)自动关闭 LTPO，原生档位(60/90/120Hz/智能)保持不变。"
         ;;
     ltpo-off)
         echo "off" > "$STATE_DIR/ltpo_mode"
@@ -531,7 +767,7 @@ case "${1:-status}" in
     touch-auto)
         echo "auto" > "$STATE_DIR/touch_mode"
         notify_daemon
-        echo "已切换为【触控采样率分档联动】：144Hz 及以下使用 240Hz，165Hz 使用 300Hz。"
+        echo "已切换为【触控采样率分档联动】：144Hz 及以下使用 240Hz，165/185Hz 使用 300Hz。"
         ;;
     touch-240)
         echo "240" > "$STATE_DIR/touch_mode"
@@ -549,11 +785,11 @@ case "${1:-status}" in
         echo "已切换为【恢复原厂触控动态采样】（重启后恢复 dynamicrate.json）。"
         ;;
     *)
-        echo "用法: sh $0 {status|repatch|enable|disable|ltpo-tier|ltpo-hb|ltpo-off|ltpo-on|touch-auto|touch-240|touch-300|touch-stock}"
+        echo "用法: sh $0 {status|repatch|tuning-get|tuning-set <key> <0|1>|enable|disable|tp-idle-off|tp-idle-on|ltpo-tier|ltpo-off|ltpo-on|touch-auto|touch-240|touch-300|touch-stock}"
         exit 1
         ;;
 esac
-""".replace("__BASE_DESC__", BASE_DESC).replace("__VERSION__", VERSION).replace("__PROFILE__", PROFILE)
+""".replace("__BASE_DESC__", BASE_DESC).replace("__VERSION__", VERSION)
 open(os.path.join(STAGE, "oc_ctl.sh"), "w", encoding="utf-8").write(oc_ctl)
 
 # 11. action.sh

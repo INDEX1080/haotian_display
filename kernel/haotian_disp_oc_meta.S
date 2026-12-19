@@ -15,7 +15,6 @@ cleanup_module:
     b haotian_oc_exit
 .size cleanup_module, .-cleanup_module
 
-/* KCFI trampoline for phy->hw.ops.enable (auto-patched by haotian_ko_patcher from msm_drm.ko) */
 .align 4
 .word 0x358cfb77
 .global haotian_phy_enable_tramp
@@ -24,23 +23,13 @@ haotian_phy_enable_tramp:
     b haotian_phy_enable_hook
 .size haotian_phy_enable_tramp, .-haotian_phy_enable_tramp
 
-/* KCFI trampoline for phy->hw.ops.toggle_resync_fifo (auto-patched by haotian_ko_patcher from msm_drm.ko) */
 .align 4
-.word 0x0225baf6
-.global haotian_phy_resync_tramp
-.type haotian_phy_resync_tramp, @function
-haotian_phy_resync_tramp:
-    b haotian_phy_resync_hook
-.size haotian_phy_resync_tramp, .-haotian_phy_resync_tramp
-
-/* KCFI trampoline for clk_mngr->phy_configure (dsi_display_mgr_phy_configure, auto-patched from msm_drm.ko) */
-.align 4
-.word 0x851588c7
-.global haotian_phy_configure_tramp
-.type haotian_phy_configure_tramp, @function
-haotian_phy_configure_tramp:
-    b haotian_phy_configure_hook
-.size haotian_phy_configure_tramp, .-haotian_phy_configure_tramp
+.word 0x3dd9e28b
+.global haotian_phy_commit_tramp
+.type haotian_phy_commit_tramp, @function
+haotian_phy_commit_tramp:
+    b haotian_phy_commit_hook
+.size haotian_phy_commit_tramp, .-haotian_phy_commit_tramp
 
 .section .plt, "ax", @progbits
 .align 4
@@ -66,7 +55,7 @@ __this_module:
 .section .modinfo, "a", @progbits
     .asciz "license=GPL"
     .asciz "author=GitHub:MoChara"
-    .asciz "description=Xiaomi 15 Pro (haotian) 132/144/165Hz Display OC KO Module"
+    .asciz "description=Xiaomi 15 Pro (haotian) 144/165/185Hz Display OC KO Module"
     .asciz "name=haotian_disp_oc"
     .asciz "intree=Y"
 /* Keep vermagic= last in .modinfo with a 256-byte NUL-padded slot for in-place patching */

@@ -23,6 +23,16 @@
 #include <unistd.h>
 
 #define MAX_MOD_SYMS 32
+#define HAOTIAN_CFG_MAGIC 0x484F4331U /* "HOC1" */
+
+struct haotian_oc_cfg {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t porch_scale;
+    uint32_t transfer_time_scale;
+    uint32_t recalc_min_dsi_clk;
+    uint32_t phy_timing_scale;
+};
 
 struct ver_entry {
     char name[56];
@@ -45,6 +55,8 @@ struct ref_info {
     uint32_t exit_kcfi;
     int has_phy_en_kcfi;
     uint32_t phy_en_kcfi;
+    int has_phy_cm_kcfi;
+    uint32_t phy_cm_kcfi;
     int has_resync_kcfi;
     uint32_t resync_kcfi;
     int has_phy_cfg_kcfi;
@@ -262,17 +274,16 @@ static int inspect_msm_drm(const char *path, struct ref_info *ref) {
     static const char *req_syms[] = {
         "mi_get_disp_feature",
         "dsi_display_get_modes",
-        "dsi_panel_calc_dsi_transfer_time",
         "sde_connector_fill_modes",
         "sde_connector_get_mode_info",
         "msm_property_set_blob",
     };
-    int req_found[6] = {0, 0, 0, 0, 0, 0};
+    int req_found[5] = {0, 0, 0, 0, 0};
     for (size_t i = 0; i < nsyms; i++) {
         const Elf64_Sym *s = (const Elf64_Sym *)(buf + sh_sym->sh_offset + i * sh_sym->sh_entsize);
         if (s->st_name >= sh_str->sh_size) continue;
         const char *name = strtab + s->st_name;
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < 5; k++) {
             if (!req_found[k] && strcmp(name, req_syms[k]) == 0) req_found[k] = 1;
         }
         if (!ref->has_phy_en_kcfi) {
@@ -295,6 +306,30 @@ static int inspect_msm_drm(const char *path, struct ref_info *ref) {
                     if (kcfi != 0 && kcfi != 0xd503201fU) {
                         ref->phy_en_kcfi = kcfi;
                         ref->has_phy_en_kcfi = 1;
+                    }
+                }
+            }
+        }
+        if (!ref->has_phy_cm_kcfi) {
+            if (strcmp(name, "__kcfi_typeid_dsi_phy_hw_v7_2_commit_phy_timing") == 0 ||
+                strcmp(name, "__kcfi_typeid_dsi_phy_hw_v5_0_commit_phy_timing") == 0 ||
+                strcmp(name, "__kcfi_typeid_dsi_phy_hw_v4_0_commit_phy_timing") == 0) {
+                uint32_t kcfi = (uint32_t)(s->st_value & 0xffffffffULL);
+                if (kcfi != 0) {
+                    ref->phy_cm_kcfi = kcfi;
+                    ref->has_phy_cm_kcfi = 1;
+                }
+            } else if ((strcmp(name, "dsi_phy_hw_v7_2_commit_phy_timing") == 0 ||
+                        strcmp(name, "dsi_phy_hw_v5_0_commit_phy_timing") == 0 ||
+                        strcmp(name, "dsi_phy_hw_v4_0_commit_phy_timing") == 0) &&
+                       s->st_shndx > 0 && s->st_shndx < eh->e_shnum && s->st_value >= 4) {
+                const Elf64_Shdr *tsh = get_shdr(buf, s->st_shndx);
+                if (tsh->sh_offset + s->st_value <= sz) {
+                    uint32_t kcfi = 0;
+                    memcpy(&kcfi, buf + tsh->sh_offset + s->st_value - 4, 4);
+                    if (kcfi != 0 && kcfi != 0xd503201fU) {
+                        ref->phy_cm_kcfi = kcfi;
+                        ref->has_phy_cm_kcfi = 1;
                     }
                 }
             }
@@ -344,7 +379,7 @@ static int inspect_msm_drm(const char *path, struct ref_info *ref) {
             }
         }
     }
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 5; k++) {
         if (!req_found[k]) {
             fprintf(stderr, "[patcher] ERROR: msm_drm.ko missing required symbol '%s' (incompatible ROM/driver)\n", req_syms[k]);
             free(buf);
@@ -410,14 +445,109 @@ static int inspect_msm_drm(const char *path, struct ref_info *ref) {
     return 0;
 }
 
+static int load_tuning_cfg(const char *cfg_path, struct haotian_oc_cfg *cfg) {
+    cfg->magic = HAOTIAN_CFG_MAGIC;
+    cfg->version = 1U;
+    cfg->porch_scale = 1U;
+    cfg->transfer_time_scale = 1U;
+    cfg->recalc_min_dsi_clk = 1U;
+    cfg->phy_timing_scale = 1U;
+
+    if (!cfg_path || cfg_path[0] == '\0')
+        return 0;
+
+    FILE *fp = fopen(cfg_path, "r");
+    if (!fp)
+        return 0;
+
+    char line[256];
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#')
+            continue;
+        char *eq = strchr(p, '=');
+        if (!eq)
+            continue;
+        *eq = '\0';
+        char *k_end = eq;
+        while (k_end > p && (k_end[-1] == ' ' || k_end[-1] == '\t')) k_end--;
+        *k_end = '\0';
+
+        char *v = eq + 1;
+        while (*v == ' ' || *v == '\t') v++;
+        char *v_end = v + strlen(v);
+        while (v_end > v && (v_end[-1] == '\n' || v_end[-1] == '\r' || v_end[-1] == ' ' || v_end[-1] == '\t'))
+            v_end--;
+        *v_end = '\0';
+        if (*v == '\0')
+            continue;
+
+        uint32_t bv = (atoi(v) != 0) ? 1U : 0U;
+        if (strcmp(p, "porch_scale") == 0)
+            cfg->porch_scale = bv;
+        else if (strcmp(p, "transfer_time_scale") == 0)
+            cfg->transfer_time_scale = bv;
+        else if (strcmp(p, "recalc_min_dsi_clk") == 0)
+            cfg->recalc_min_dsi_clk = bv;
+        else if (strcmp(p, "phy_timing_scale") == 0)
+            cfg->phy_timing_scale = bv;
+    }
+
+    fclose(fp);
+    return 1;
+}
+
+static int patch_tuning_cfg(uint8_t *ko, size_t ko_sz, const struct haotian_oc_cfg *cfg) {
+    uint16_t data_idx = 0;
+    const Elf64_Shdr *sh_data = find_section(ko, ko_sz, ".data", &data_idx);
+    if (!sh_data || sh_data->sh_size < sizeof(struct haotian_oc_cfg))
+        return 0;
+
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)ko;
+    const Elf64_Shdr *sh_sym = find_section(ko, ko_sz, ".symtab", NULL);
+    if (sh_sym && sh_sym->sh_entsize >= sizeof(Elf64_Sym) && sh_sym->sh_link < eh->e_shnum) {
+        const Elf64_Shdr *sh_str = get_shdr(ko, (uint16_t)sh_sym->sh_link);
+        if (sh_str->sh_offset + sh_str->sh_size <= ko_sz) {
+            const char *strtab = (const char *)(ko + sh_str->sh_offset);
+            size_t nsyms = (size_t)(sh_sym->sh_size / sh_sym->sh_entsize);
+            for (size_t i = 0; i < nsyms; i++) {
+                const Elf64_Sym *s = (const Elf64_Sym *)(ko + sh_sym->sh_offset + i * sh_sym->sh_entsize);
+                if (s->st_name >= sh_str->sh_size) continue;
+                if (s->st_shndx != data_idx) continue;
+                if (strcmp(strtab + s->st_name, "haotian_oc_cfg") == 0 &&
+                    s->st_value + sizeof(struct haotian_oc_cfg) <= sh_data->sh_size) {
+                    struct haotian_oc_cfg cur;
+                    memcpy(&cur, ko + sh_data->sh_offset + s->st_value, sizeof(cur));
+                    if (cur.magic == HAOTIAN_CFG_MAGIC && cur.version == 1U) {
+                        memcpy(ko + sh_data->sh_offset + s->st_value, cfg, sizeof(*cfg));
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    for (size_t off = 0; off + sizeof(struct haotian_oc_cfg) <= sh_data->sh_size; off += 4) {
+        struct haotian_oc_cfg cur;
+        memcpy(&cur, ko + sh_data->sh_offset + off, sizeof(cur));
+        if (cur.magic == HAOTIAN_CFG_MAGIC && cur.version == 1U) {
+            memcpy(ko + sh_data->sh_offset + off, cfg, sizeof(*cfg));
+            return 2;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s <input.ko> <output.ko>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <input.ko> <output.ko> [tuning.conf]\n", argv[0]);
         return 2;
     }
 
     const char *in_path = argv[1];
     const char *out_path = argv[2];
+    const char *cfg_path = (argc >= 4) ? argv[3] : NULL;
 
     struct utsname uts;
     if (uname(&uts) != 0) {
@@ -581,6 +711,10 @@ int main(int argc, char **argv) {
                        s->st_shndx > 0 && s->st_shndx < eh->e_shnum && s->st_value >= 4) {
                 const Elf64_Shdr *tsh = get_shdr(ko, s->st_shndx);
                 memcpy(ko + tsh->sh_offset + s->st_value - 4, &ref.phy_en_kcfi, 4);
+            } else if (strcmp(sname, "haotian_phy_commit_tramp") == 0 && ref.has_phy_cm_kcfi &&
+                       s->st_shndx > 0 && s->st_shndx < eh->e_shnum && s->st_value >= 4) {
+                const Elf64_Shdr *tsh = get_shdr(ko, s->st_shndx);
+                memcpy(ko + tsh->sh_offset + s->st_value - 4, &ref.phy_cm_kcfi, 4);
             } else if (strcmp(sname, "haotian_phy_resync_tramp") == 0 && ref.has_resync_kcfi &&
                        s->st_shndx > 0 && s->st_shndx < eh->e_shnum && s->st_value >= 4) {
                 const Elf64_Shdr *tsh = get_shdr(ko, s->st_shndx);
@@ -609,6 +743,11 @@ int main(int argc, char **argv) {
             }
         }
     }
+
+    /* 6b. Patch configurable OC tuning struct in .data (zero extra kernel symbols) */
+    struct haotian_oc_cfg tcfg;
+    int cfg_loaded = load_tuning_cfg(cfg_path, &tcfg);
+    int cfg_patched = patch_tuning_cfg(ko, ko_sz, &tcfg);
 
     /* 7. Atomic write to output.ko */
     char tmp_path[512];
@@ -643,12 +782,18 @@ int main(int argc, char **argv) {
     printf("[patcher] struct module: size=0x%llx name=0x%llx init=0x%llx exit=0x%llx\n",
            (unsigned long long)ref.mod_size, (unsigned long long)ref.name_off,
            (unsigned long long)ref.init_off, (unsigned long long)ref.exit_off);
-    printf("[patcher] KCFI: init=0x%08x(%s) exit=0x%08x(%s) phy_en=0x%08x(%s) resync=0x%08x(%s) phy_cfg=0x%08x(%s)\n",
+    printf("[patcher] KCFI: init=0x%08x(%s) exit=0x%08x(%s) phy_en=0x%08x(%s) phy_cm=0x%08x(%s) resync=0x%08x(%s) phy_cfg=0x%08x(%s)\n",
            ref.init_kcfi, ref.has_init_kcfi ? "live" : "default",
            ref.exit_kcfi, ref.has_exit_kcfi ? "live" : "default",
            ref.phy_en_kcfi, ref.has_phy_en_kcfi ? "live" : "default",
+           ref.phy_cm_kcfi, ref.has_phy_cm_kcfi ? "live" : "default",
            ref.resync_kcfi, ref.has_resync_kcfi ? "live" : "default",
            ref.phy_cfg_kcfi, ref.has_phy_cfg_kcfi ? "live" : "default");
+    printf("[patcher] tuning: porch=%u tt=%u minclk=%u phy=%u (%s/%s)\n",
+           tcfg.porch_scale, tcfg.transfer_time_scale,
+           tcfg.recalc_min_dsi_clk, tcfg.phy_timing_scale,
+           cfg_loaded ? "conf" : "default",
+           cfg_patched == 1 ? "symtab" : (cfg_patched == 2 ? "scan" : "missing"));
     printf("[patcher] CRCs matched: %d/%d\n", n_found, n_ents);
     for (int i = 0; i < n_ents; i++) {
         printf("  %-18s 0x%08llx [%s]\n", ents[i].name, (unsigned long long)ents[i].crc,

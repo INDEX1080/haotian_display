@@ -5,7 +5,7 @@
 ![Panel](https://img.shields.io/badge/panel-CSOT%20M9%201440×3200-purple)
 ![Root](https://img.shields.io/badge/root-KernelSU%20%7C%20Magisk%20%7C%20APatch-green)
 
-基于内核模块（`.ko`）动态挂载的 **小米 15 Pro (`haotian`) 同机型多内核通用屏幕超频方案**：**不刷写 `dtbo`、不修改任何系统分区**，解锁原生满血 **`132Hz / 144Hz / 165Hz`**，并解决跨 `1.5Gbps` 频段切换花屏与 VSync/触控拍频抖动。
+基于内核模块（`.ko`）动态挂载的 **小米 15 Pro (`haotian`) 同机型多内核通用屏幕超频方案**：**不刷写 `dtbo`、不修改任何系统分区**，尾部静态追加 **`144Hz / 165Hz / 185Hz`**（完整保留 11 档原生模式与 LTPO），并从驱动底层根治高通 SM8750 跨 `1.500 Gbps` 切换灰条。
 
 - **模块 ID**: `haotian_display_oc`
 - **当前版本**: `v1.2` (`versionCode: 120`，提供 `fullspeed` 与 `unified` 双架构版本)
@@ -33,55 +33,41 @@
 
 ---
 
-## 双架构版本对比（`v1.2` 新增）
+## 刷新率与逐档 1:1 线性硬件时脉（最新源码架构）
 
-单份内核源码支持 `HAOTIAN_OC_UNIFIED=0|1` 双架构构建，按个人偏好在 [Releases](https://github.com/INDEX1080/haotian_display/releases) 二选一刷入（随时可互刷切换）：
-
-| 版本 | 文件名 | 时钟架构 | 优势 | 权衡 |
-| :--- | :--- | :--- | :--- | :--- |
-| **分档满血版 (`fullspeed`)** | `haotian_display_oc_v1.2_fullspeed.zip` | 原生 8 档 `1286.0M` + `132@1436.8M` / `144@1564.8M` / `165@1801.6M` | 原生 `60.16Hz / 120.21Hz` 与全部超频档均 1:1 满血 | 久留高频后大幅降频（如 `144→120`）可能出现 CSOT M9 面板物理特性导致的 1–2s 单次灰条 |
-| **统一高频零灰条版 (`unified`)** | `haotian_display_oc_v1.2_unified.zip` | 原生 8 档 + `132/144Hz` 共 **10 档**统一 `1564.8M`（`HB>1.5G`），`165Hz` 独立 `1801.6M` | 日用 `144Hz (~146Hz)` 与游戏 `165Hz (~168Hz)` 双满血，**`144↔120↔60↔锁屏/AOD/解锁` 全程 0 换频、彻底 0 灰条** | 原生 `120Hz` 拍频约 `~107Hz`、`60Hz` 约 `~50Hz` |
-
-## 刷新率与精确硬件时脉对照（`fullspeed` 分档版）
-
-原地替换原厂 `40 / 30 / 24Hz` 槽位为 `132 / 144 / 165Hz`，保留全部 8 个原生与 LTPO 模式（模式总数维持 11 个）：
+尾部静态追加 `144 / 165 / 185Hz` 3 档超频模式（共 **14 档**，完整保留 11 档原厂模式与全 LTPO 槽位，移除冗余 `132Hz`），严格按 `src_clk * tgt_fps / 120` 线性计算并等比缩放 Porch、传输时间窗口与原厂 DT 14 字节 D-PHY 时序：
 
 | 档位 | DSI Bit Clock | 传输模式 / 说明 |
 | :--- | :--- | :--- |
-| **60 / 90 / 120Hz**（含全部原生 LTPO） | `1286.0 MHz`（原厂） | 100% 原厂时脉，保证 `60.16Hz`（含 `60→1Hz` AOD LTPO）与 `120.21Hz`（含 `120→30Hz` 阅读 LTPO）满血不掉帧 |
-| **132Hz** | `1436.8 MHz` | 预留 `+2.05Hz` 硬件余量（实际 TE `~134.05Hz`，`LB<=1.5G`），快速突发传输（`~6476μs < 7460μs`） |
-| **144Hz** | `1564.8 MHz` | 预留 `+2.00Hz` 硬件余量（实际 TE `~146.00Hz`，`HB>1.5G` 整数分频 `VCO=3129.6M`），快速突发传输（`~5946μs < 6849μs`） |
-| **165Hz** | `1801.6 MHz` | 预留 `+3.09Hz` 硬件余量（实际 TE `~168.09Hz`，`HB>1.5G`），快速突发传输（`~5165μs < 5949μs`），消除 Scene `143.9/164.9` 封顶 |
+| **原生 11 档**（`24/30/40/60/90/120Hz` + 全 LTPO） | `1286.0 MHz`（原厂） | 100% 完整保留原厂模式与时脉，保证 `60→1Hz` AOD LTPO 与 `120→30Hz` 阅读 LTPO 满血不掉帧 |
+| **144Hz** | `~1543.2 MHz` | 逐档线性时钟（实测 `~144.6Hz`）+ Porch/D-PHY 等比缩放 + `mdp_tt=6458μs > dsi_tt=6029μs` |
+| **165Hz** | `~1768.25 MHz` | 逐档线性时钟（实测 `~165.7Hz`）+ Porch/D-PHY 等比缩放 + `mdp_tt=5636μs > dsi_tt=5262μs` |
+| **185Hz** | `~1982.6 MHz` | 逐档线性时钟（实测 `~185+Hz`）+ Porch/D-PHY 等比缩放 + `mdp_tt=5027μs > dsi_tt=4693μs` |
 
 ---
 
 ## 核心技术特性
 
-1. **同机型多内核自动适配（[haotian_ko_patcher.c](tools/haotian_ko_patcher.c)）**
-   - 原生 ARM64 C 二进制（无外部依赖，耗时 `<20ms`），自动从运行内核及 `system_dlkm` / `vendor_dlkm`（`msm_drm.ko` 等）提取并动态修补 `vermagic`、全部 9 个 `__versions` CRC、`struct module` 布局与全部 5 组 KCFI 校验值（`init_module` / `cleanup_module` / `dsi_phy_hw_*_enable` / `dsi_phy_hw_*_toggle_resync_fifo` / `dsi_display_mgr_phy_configure`）。
-   - 内核模块全程启用 `-mgeneral-regs-only`（零浮点/NEON 指令），遇到不兼容驱动时安全跳过加载。
+1. **同机型多内核自动适配 & `.data` 原地可配调校（[haotian_ko_patcher.c](tools/haotian_ko_patcher.c)）**
+   - 原生 ARM64 C 二进制（无外部依赖，耗时 `<20ms`），自动提取并动态修补 `vermagic`、全部 9 个 `__versions` CRC、`struct module` 布局与全部 KCFI 校验值（`init_module` / `cleanup_module` / `dsi_phy_hw_v7_2_enable` / `dsi_phy_hw_v7_2_commit_phy_timing`），并支持原地写入 `haotian_oc_cfg` 4 项调校开关（`porch_scale` / `transfer_time_scale` / `recalc_min_dsi_clk` / `phy_timing_scale`）。
+   - 内核模块全程启用 `-mgeneral-regs-only`（零浮点/NEON 指令），精准维持 8 个白名单外部符号，遇到不兼容驱动时安全跳过加载。
 
-2. **ULPS + Clamp 全硬件钳位保护的 SM8750 DSI PHY v7.2 跨 `1.5G` 实时硬件重校准**
-   - 精准挂钩 `clk_mngr->phy_configure`（`+0x170`），在 **3nm PLL 关断窗口（`PHY+0x3c bit0 == 0`）** 内按频段分流：
-     - **同频段切换（`120↔132Hz`、`144↔165Hz`）**：绝不开关 PHY（不碰 `0x1ac`），仅在 PLL 关断下提交 `TIMING_CTRL_0..13`，零 ULPS 扰动；
-     - **跨 `1.5G` 频段切换（`132↔144Hz` 等）**：100% 对齐高通原生 SM8750 Idle PC 硬件钳位保护序列（`dsi_phy_idle_ctrl(0) → dsi_ctrl/phy_set_clamp_state(1) → dsi_ctrl_phy_reset_config(0) → dsi_phy_idle_ctrl(1) → ULPS 重入 → dsi_ctrl_phy_reset_config(1) → dsi_ctrl/phy_set_clamp_state(0)`），防止 PHY 开关期间 MIPI 引脚脱离钳位干扰面板。
+2. **SM8750 DSI PHY v7.2 `1.500 Gbps` 实时校准同步（彻底根治 `144→120/90/60Hz` 跨阈值向下滚动灰条）**
+   - 定位并修复高通原厂 `msm_drm` 在动态切档时未同步 `phy->cfg.bit_clk_rate (+0x2c8)` 与 `0xf4/0xf8/0x10c` 的驱动缺陷：
+   - 极轻量挂钩 `phy0->hw.ops.enable` 与 `commit_phy_timing`（零 PHY 断电重启、不改时钟、`rmmod` 加锁无损还原），在切档与空闲唤醒时实时同步 `bit_clk_rate` 并按原厂公式翻转 `0x10c/0x0ec/0x0f4/0x0f8`（`>1.5G → 0x00/0x88/0x03/0x3c`；`<=1.5G → 0x01/0x88/0x3c/0x38`），彻底消除跨 `1.500G` 灰条。
 
-3. **DRM 元数据 1:1 同步重建**
-   - 加载/卸载 KO 时同步刷新 `sde_connector_fill_modes` 与小米 `mi_mode_info` DRM blob 属性，避免 SurfaceFlinger `ddic_mode` 分组错位。
+3. **HyperOS `tp-idle` 压制 & WebUI 底层调校联动**
+   - `post-fs-data.sh` 默认注入非持久 `resetprop -n` 压制属性（首启自动备份原值）；`oc_ctl.sh` 提供 `tuning-get` / `tuning-set` 接口，可直接由 [haotian_astra](https://github.com/INDEX1080/haotian_astra) WebUI 可视化控制全部 5 项底层开关。
 
-4. **132Hz / 165Hz SurfaceFlinger VSync 相位校准**
-   - 覆盖 `/vendor/etc/display/advanced_sf_offsets.xml`，补齐 `132Hz`（`136% / 11.5ms`）与 `165Hz`（`149% / 9.0ms`）VSync 工作周期，消除 165Hz 回退 60Hz 相位导致的 HWC/GPU 丢帧抖动。
+4. **DRM 元数据 1:1 同步重建 & 144/165/185Hz VSync 相位校准**
+   - 加载/卸载 KO 时同步刷新 `sde_connector_fill_modes` 与小米 `mi_mode_info` DRM blob 属性，同步补齐 `haotian.xml`、`thermallevel_to_fps.xml`（level 1-2 → `185`）与 `advanced_sf_offsets.xml`（`144/165/185Hz` VSync 相位）。
 
 5. **分档触控采样率联动（消除高刷滑动拍频抖动）**
    - 禁用 `/odm/etc/touch/dynamicrate.json` 日常 68/135Hz 降采样，防止 `touchfeature-service` 覆盖；
-   - 守护进程通过 `/dev/xiaomi-touch` 零派生 `ioctl`（`mode=1011`）联动 Synaptics TCM2 报点率：**`<=144Hz → 240Hz`，`165Hz → 300Hz`**，息屏唤醒后自动重设。
+   - 守护进程通过 `/dev/xiaomi-touch` 零派生 `ioctl`（`mode=1011`）联动 Synaptics TCM2 报点率：**`<=144Hz → 240Hz`，`>=165Hz → 300Hz`**，息屏唤醒后自动重设。
 
 6. **零轮询内核事件驱动分档 LTPO（[haotian_ltpo_tierd.c](daemon/haotian_ltpo_tierd.c)）**
-   - 直接订阅 `/dev/mi_display/disp_feature` 内核 `DISP_EVENT_FPS` / `DISP_EVENT_POWER` 中断与配置 `inotify`（50ms 防抖，优先于 HyperOS 110ms idleTimer），稳态 `poll(timeout = -1)` **0.00% CPU、0 唤醒/秒**。
-   - 使用轻量 `SurfaceFlinger 31117` 锁定（保留高通 DPU Idle Power Collapse），支持 `tier` / `hb` / `off` / `on` 四种策略。
-
-7. **安全降频阶梯 & 首启健康检查防卡机**
-   - 从 `144 / 165Hz` 返回 `120Hz` 经 `132Hz` 过渡，返回 `60 / 90Hz` 经 `132Hz → 120Hz@normal → 目标` 分离时钟与 DDIC 分频切换；异常重启自动跳过加载防止卡机。
+   - 直接订阅 `/dev/mi_display/disp_feature` 内核 `DISP_EVENT_FPS` / `DISP_EVENT_POWER` 中断与配置 `inotify`（50ms 防抖），稳态 `poll(timeout = -1)` **0.00% CPU、0 唤醒/秒**；支持 `tier` / `hb` / `off` / `on` 四种策略与首启健康检查防卡机。
 
 ---
 

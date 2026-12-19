@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile ARM64 KO (fullspeed & unified), daemons & package module zips
+      - name: Compile ARM64 KO, daemons & package module zip
         run: |
           set -euo pipefail
           NDK_BIN="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME}}/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -29,7 +29,7 @@ jobs:
 
           mkdir -p build dist
 
-          echo "[1/4] Compiling per-tier LTPO daemon (haotian_ltpo_tierd)..."
+          echo "[1/4] Compiling per-tier LTPO & touch daemon (haotian_ltpo_tierd)..."
           "$CC" -O2 -Wall -Wextra daemon/haotian_ltpo_tierd.c -lm -o build/haotian_ltpo_tierd
           "$STRIP" build/haotian_ltpo_tierd
           readelf -l build/haotian_ltpo_tierd | grep -q '/system/bin/linker64'
@@ -39,44 +39,37 @@ jobs:
           "$STRIP" build/haotian_ko_patcher
           readelf -l build/haotian_ko_patcher | grep -q '/system/bin/linker64'
 
+          echo "[3/4] Compiling kernel module (haotian_disp_oc.ko)..."
           "$CLANG" -target aarch64-linux-gnu -march=armv8-a \
               -c kernel/haotian_disp_oc_meta.S -o build/haotian_disp_oc_meta.o
+          "$CLANG" -target aarch64-linux-gnu -march=armv8-a -mgeneral-regs-only -O2 \
+              -fno-builtin -fno-stack-protector -fno-pic -fno-pie \
+              -mcmodel=large -ffreestanding -nostdlib -Wall -Wextra \
+              -c kernel/haotian_disp_oc.c -o build/haotian_disp_oc_c.o
+          "$LLD" -r build/haotian_disp_oc_c.o build/haotian_disp_oc_meta.o -o build/haotian_disp_oc.ko
 
-          build_profile() {
-            local prof="$1"
-            local unified_flag="$2"
-            echo "[3/4] Compiling kernel module (haotian_disp_oc.ko, profile=${prof}, HAOTIAN_OC_UNIFIED=${unified_flag})..."
-            "$CLANG" -target aarch64-linux-gnu -march=armv8-a -mgeneral-regs-only -O2 \
-                -DHAOTIAN_OC_UNIFIED="${unified_flag}" \
-                -fno-builtin -fno-stack-protector -fno-pic -fno-pie \
-                -mcmodel=large -ffreestanding -nostdlib -Wall -Wextra \
-                -c kernel/haotian_disp_oc.c -o build/haotian_disp_oc_c.o
-            "$LLD" -r build/haotian_disp_oc_c.o build/haotian_disp_oc_meta.o -o build/haotian_disp_oc.ko
+          echo "[audit] Checking zero FP/NEON instructions in haotian_disp_oc.ko..."
+          if "$OBJDUMP" -d --no-show-raw-insn build/haotian_disp_oc.ko | awk -F'\t' 'NF>=2 {print $2, $3}' | grep -E '\b(v[0-9]+\.|[qds][0-9]+|fmov|fadd|fmul)\b'; then
+            echo "ERROR: FP/NEON instructions detected in KO!"
+            exit 1
+          fi
+          echo "FP_NEON_CLEAN=OK"
 
-            echo "[audit] Checking zero FP/NEON instructions in haotian_disp_oc.ko (${prof})..."
-            if "$OBJDUMP" -d --no-show-raw-insn build/haotian_disp_oc.ko | awk -F'\t' 'NF>=2 {print $2, $3}' | grep -E '\b(v[0-9]+\.|[qds][0-9]+|fmov|fadd|fmul)\b'; then
-              echo "ERROR: FP/NEON instructions detected in KO (${prof})!"
-              exit 1
-            fi
-            echo "FP_NEON_CLEAN=OK (${prof})"
+          echo "[4/4] Packaging KernelSU module zip..."
+          python3 tools/build_ksu_module.py
+          OUT_ZIP="$(ls -1 dist/haotian_display_oc_*.zip | head -n 1)"
+          echo "OUT_ZIP=$OUT_ZIP" >> "$GITHUB_ENV"
+          ls -lh "$OUT_ZIP"
 
-            echo "[4/4] Packaging KernelSU module zip (${prof})..."
-            python3 tools/build_ksu_module.py --profile "$prof"
-          }
-
-          build_profile fullspeed 0
-          build_profile unified 1
-          ls -lh dist/haotian_display_oc_*.zip
-
-      - name: Upload workflow artifacts
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: haotian_display-modules
-          path: dist/haotian_display_oc_*.zip
+          name: haotian_display-module
+          path: ${{ env.OUT_ZIP }}
 
-      - name: Update GitHub Release assets
+      - name: Update GitHub Release asset
         if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ inputs.release_tag }}" dist/haotian_display_oc_*.zip --clobber
+          gh release upload "${{ inputs.release_tag }}" "$OUT_ZIP" --clobber

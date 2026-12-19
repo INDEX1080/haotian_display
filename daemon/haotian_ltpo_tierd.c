@@ -8,13 +8,12 @@
  *   - <0.2ms kernel interrupt latency (beats HyperOS 110ms idle timer on Scene/1035 too)
  *   - Lightweight SF 31117 (updateDisplayLockFps) preserves Qualcomm DPU Idle PC
  *   - Direct /dev/xiaomi-touch ioctl (mode=1011) links touch report rate to display Hz:
- *       auto  : <=144Hz -> 240Hz, 165Hz -> 300Hz (default)
+ *       auto  : <=144Hz -> 240Hz, >=165Hz (165/185Hz) -> 300Hz (default)
  *       240   : always 240Hz
  *       300   : always 300Hz
  *       stock : leave untouched
  *   - LTPO modes:
- *       tier  : LTPO OFF on all OC tiers (132/144/165Hz); native LTPO on 60/90/120Hz
- *       hb    : LTPO OFF only on HB >1.5Gbps tiers (144/165Hz); native LTPO on 132/120/90/60Hz
+ *       tier  : LTPO OFF on all OC tiers (144/165/185Hz); native LTPO on 60/90/120Hz
  *       off   : Global LTPO OFF
  *       on    : Global native LTPO ON
  */
@@ -208,7 +207,7 @@ static void read_file_mode(const char *path, const char *def_val, char *out, siz
 }
 
 static int oc_threshold_for_mode(const char *mode) {
-    if (strcmp(mode, "hb") == 0) return 132;
+    (void)mode;
     return 120;
 }
 
@@ -670,7 +669,7 @@ int main(int argc, char **argv) {
 
     {
         char init_msg[128];
-        snprintf(init_msg, sizeof(init_msg), "haotian_ltpo_tierd v1.5 started (mi_disp_events=%s)",
+        snprintf(init_msg, sizeof(init_msg), "haotian_ltpo_tierd v1.8 started (mi_disp_events=%s)",
                  g_fd_disp >= 0 ? "ON,0-poll" : "fallback");
         log_msg(init_msg);
     }
